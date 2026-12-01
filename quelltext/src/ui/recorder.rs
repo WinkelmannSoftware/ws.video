@@ -111,7 +111,7 @@ impl Drop for MiniPipe {
 #[derive(Default)]
 struct Previews {
     screen: Option<MiniPipe>,
-    camera: Option<MiniPipe>,
+    camera: [Option<MiniPipe>; 2],
     mic: Option<MiniPipe>,
     system: Option<MiniPipe>,
 }
@@ -159,14 +159,62 @@ fn preview_area(slot: &Rc<RefCell<Option<gtk::cairo::ImageSurface>>>, hint: &'st
     a
 }
 
+/// Hintergrund-Arten in der Auswahl der Kamera-Karte (Index + 1 = Modus in den Einstellungen)
+const BG_KINDS: [&str; 3] = ["entfernen", "unscharf", "eigenes Bild"];
+
+/// Karte einer Kamera. Kamera 1 und Kamera 2 sind gleich aufgebaut; jede hat ihren eigenen Schalter
+/// „Hintergrund austauschen“, damit z. B. eine Kamera, die einen Laptop filmt, ihr Bild unverändert behält.
+struct CamUi {
+    frame: gtk::Box,
+    sw: gtk::Switch,
+    dd: gtk::DropDown,
+    cb_bg: gtk::CheckButton,
+    dd_bg: gtk::DropDown,
+    b_bg: gtk::Button,
+    area: gtk::DrawingArea,
+    surf: Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
+}
+
+impl CamUi {
+    fn new(n: usize) -> CamUi {
+        let c = card("camera", if n == 1 { "Kamera" } else { "Kamera 2" });
+        let surf = Rc::new(RefCell::new(None));
+        let area = preview_area(&surf, if n == 1 { "Kamera ist aus" } else { "Zweite Kamera ist aus" });
+        let dd = gtk::DropDown::from_strings(&[]);
+        c.body.append(&area);
+        c.body.append(&dd);
+        let cb_bg = gtk::CheckButton::with_label("Hintergrund austauschen");
+        cb_bg.set_tooltip_text(Some("Erkennt die Person im Bild und tauscht alles dahinter aus. Ausschalten, wenn diese Kamera etwas anderes filmt (zum Beispiel einen Laptop oder den Tisch). Die Aufnahme selbst bleibt unverändert gespeichert, im Editor lässt sich das jederzeit ändern."));
+        c.body.append(&cb_bg);
+        let bg_row = hbox(6);
+        let dd_bg = gtk::DropDown::from_strings(&BG_KINDS);
+        dd_bg.set_hexpand(true);
+        dd_bg.set_tooltip_text(Some("Was mit dem Hintergrund hinter der Person passiert"));
+        let b_bg = gtk::Button::with_label("Bild …");
+        b_bg.set_tooltip_text(Some("Hintergrundbild wählen (JPG oder PNG)"));
+        bg_row.append(&dd_bg);
+        bg_row.append(&b_bg);
+        c.body.append(&bg_row);
+        CamUi { frame: c.frame, sw: c.switch, dd, cb_bg, dd_bg, b_bg, area, surf }
+    }
+
+    /// Hintergrund-Modus laut Schalter und Auswahl: 0 = Original, 1 entfernen, 2 unscharf, 3 Bild
+    fn bg_mode(&self) -> u32 { if self.cb_bg.is_active() { self.dd_bg.selected().min(2) + 1 } else { 0 } }
+
+    fn update_sensitive(&self) {
+        let on = self.cb_bg.is_active();
+        self.dd_bg.set_sensitive(on);
+        self.b_bg.set_sensitive(on);
+    }
+}
+
 pub struct RecorderUi {
     app: Weak<App>,
     pub window: gtk::Window,
     sw_screen: gtk::Switch,
-    sw_cam: gtk::Switch,
+    cam: [CamUi; 2],
     sw_mic: gtk::Switch,
     sw_sys: gtk::Switch,
-    dd_cam: gtk::DropDown,
     dd_mic: gtk::DropDown,
     dd_sys: gtk::DropDown,
     dd_fps: gtk::DropDown,
@@ -179,10 +227,7 @@ pub struct RecorderUi {
     outs: RefCell<Vec<Dev>>,
     screen_label: gtk::Label,
     screen_area: gtk::DrawingArea,
-    cam_area: gtk::DrawingArea,
     screen_surf: Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
-    cam_surf: Rc<RefCell<Option<gtk::cairo::ImageSurface>>>,
-    dd_bg: gtk::DropDown,
     mic_level: (gtk::DrawingArea, Rc<Cell<f32>>),
     sys_level: (gtk::DrawingArea, Rc<Cell<f32>>),
     status: gtk::Label,
@@ -276,23 +321,9 @@ impl RecorderUi {
         c_screen.body.append(&follow_box);
         grid.attach(&c_screen.frame, 0, 0, 1, 1);
 
-        // Kamera
-        let c_cam = card("camera", "Kamera");
-        let cam_surf = Rc::new(RefCell::new(None));
-        let cam_area = preview_area(&cam_surf, "Kamera ist aus");
-        let dd_cam = gtk::DropDown::from_strings(&[]);
-        c_cam.body.append(&cam_area);
-        c_cam.body.append(&dd_cam);
-        let bg_row = hbox(6);
-        let dd_bg = gtk::DropDown::from_strings(&["Hintergrund: Original", "Hintergrund entfernen", "Hintergrund unscharf", "Eigenes Hintergrundbild"]);
-        dd_bg.set_hexpand(true);
-        dd_bg.set_tooltip_text(Some("Wird auf das Kamerabild angewendet. Die Aufnahme bleibt unverändert gespeichert, du kannst den Hintergrund im Editor jederzeit ändern."));
-        let b_bg = gtk::Button::with_label("Bild …");
-        b_bg.set_tooltip_text(Some("Hintergrundbild wählen (JPG oder PNG)"));
-        bg_row.append(&dd_bg);
-        bg_row.append(&b_bg);
-        c_cam.body.append(&bg_row);
-        grid.attach(&c_cam.frame, 1, 0, 1, 1);
+        // Kameras
+        let cam = [CamUi::new(1), CamUi::new(2)];
+        grid.attach(&cam[0].frame, 1, 0, 1, 1);
 
         // Mikrofon
         let c_mic = card("mic", "Mikrofon");
@@ -301,6 +332,7 @@ impl RecorderUi {
         c_mic.body.append(&dd_mic);
         c_mic.body.append(&mic_level.0);
         grid.attach(&c_mic.frame, 0, 1, 1, 1);
+        // Kamera 2 rechts neben Mikrofon und Systemton
 
         // Systemton
         let c_sys = card("speaker", "Systemton");
@@ -308,7 +340,8 @@ impl RecorderUi {
         let sys_level = super::level_bar();
         c_sys.body.append(&dd_sys);
         c_sys.body.append(&sys_level.0);
-        grid.attach(&c_sys.frame, 1, 1, 1, 1);
+        grid.attach(&c_sys.frame, 0, 2, 1, 1);
+        grid.attach(&cam[1].frame, 1, 1, 1, 2);
         root.append(&grid);
 
         // Optionen
@@ -349,12 +382,12 @@ impl RecorderUi {
             app: Rc::downgrade(app),
             window,
             sw_screen: c_screen.switch.clone(),
-            sw_cam: c_cam.switch.clone(),
+            cam,
             sw_mic: c_mic.switch.clone(),
             sw_sys: c_sys.switch.clone(),
-            dd_cam, dd_bg, dd_mic, dd_sys, dd_fps, dd_size, cb_cursor, cb_gpu, cb_countdown,
+            dd_mic, dd_sys, dd_fps, dd_size, cb_cursor, cb_gpu, cb_countdown,
             cams: RefCell::new(vec![]), mics: RefCell::new(vec![]), outs: RefCell::new(vec![]),
-            screen_label, screen_area, cam_area, screen_surf, cam_surf, mic_level, sys_level, status, rec_btn,
+            screen_label, screen_area, screen_surf, mic_level, sys_level, status, rec_btn,
             source: RefCell::new(None), source2: RefCell::new(None), cb_follow, follow_box, mon_row, screen2_label, dd_mon1, dd_mon2, mon_names: RefCell::new(vec![]),
             previews: RefCell::new(Previews::default()), recording: RefCell::new(None), bar: RefCell::new(None),
             busy: Cell::new(false), loading: Cell::new(true), last_opts: RefCell::new(None),
@@ -364,8 +397,13 @@ impl RecorderUi {
         {
             let s = app.settings.borrow();
             ui.sw_screen.set_active(s.rec_screen);
-            ui.sw_cam.set_active(s.rec_camera);
-            ui.dd_bg.set_selected(s.cam_bg_mode.min(3));
+            ui.cam[0].sw.set_active(s.rec_camera);
+            ui.cam[1].sw.set_active(s.rec_camera2);
+            for (c, on, kind) in [(&ui.cam[0], s.cam_bg_on, s.cam_bg_kind), (&ui.cam[1], s.cam2_bg_on, s.cam2_bg_kind)] {
+                c.cb_bg.set_active(on);
+                c.dd_bg.set_selected(kind.clamp(1, 3) - 1);
+                c.update_sensitive();
+            }
             ui.sw_mic.set_active(s.rec_mic);
             ui.sw_sys.set_active(s.rec_system);
             ui.dd_fps.set_selected(if s.rec_fps >= 60 { 1 } else { 0 });
@@ -390,29 +428,43 @@ impl RecorderUi {
 
         // Signale
         {
-            let w = Rc::downgrade(&ui);
-            ui.dd_bg.connect_selected_notify(move |_| { if let Some(u) = w.upgrade() { u.sources_changed(); } });
-            let w = Rc::downgrade(&ui);
-            b_bg.connect_clicked(move |_| {
-                let Some(u) = w.upgrade() else { return };
-                let filter = gtk::FileFilter::new();
-                filter.add_pixbuf_formats();
-                filter.set_name(Some("Bilder"));
-                let d = gtk::FileDialog::builder().title("Hintergrundbild wählen").default_filter(&filter).build();
-                let w2 = Rc::downgrade(&u);
-                d.open(Some(&u.window), gtk::gio::Cancellable::NONE, move |res| {
-                    let (Ok(f), Some(u)) = (res, w2.upgrade()) else { return };
-                    let Some(path) = f.path() else { return };
-                    if let Some(app) = u.app.upgrade() { app.settings.borrow_mut().cam_bg_image = path.to_string_lossy().to_string(); }
-                    if u.dd_bg.selected() == 3 { u.sources_changed(); } else { u.dd_bg.set_selected(3); }
+            for (k, c) in ui.cam.iter().enumerate() {
+                let w = Rc::downgrade(&ui);
+                c.dd_bg.connect_selected_notify(move |_| { if let Some(u) = w.upgrade() { u.sources_changed(); } });
+                let w = Rc::downgrade(&ui);
+                c.cb_bg.connect_toggled(move |_| { if let Some(u) = w.upgrade() { u.cam[k].update_sensitive(); u.sources_changed(); } });
+                let w = Rc::downgrade(&ui);
+                c.b_bg.connect_clicked(move |_| {
+                    let Some(u) = w.upgrade() else { return };
+                    let filter = gtk::FileFilter::new();
+                    filter.add_pixbuf_formats();
+                    filter.set_name(Some("Bilder"));
+                    let d = gtk::FileDialog::builder().title("Hintergrundbild wählen").default_filter(&filter).build();
+                    let w2 = Rc::downgrade(&u);
+                    d.open(Some(&u.window), gtk::gio::Cancellable::NONE, move |res| {
+                        let (Ok(f), Some(u)) = (res, w2.upgrade()) else { return };
+                        let Some(path) = f.path() else { return };
+                        if let Some(app) = u.app.upgrade() {
+                            let mut s = app.settings.borrow_mut();
+                            let p = path.to_string_lossy().to_string();
+                            if k == 0 { s.cam_bg_image = p; } else { s.cam2_bg_image = p; }
+                        }
+                        let c = &u.cam[k];
+                        let was = u.loading.replace(true);
+                        c.cb_bg.set_active(true);
+                        c.dd_bg.set_selected(2);
+                        c.update_sensitive();
+                        u.loading.set(was);
+                        u.sources_changed();
+                    });
                 });
-            });
+            }
         }
-        for sw in [&ui.sw_screen, &ui.sw_cam, &ui.sw_mic, &ui.sw_sys] {
+        for sw in [&ui.sw_screen, &ui.cam[0].sw, &ui.cam[1].sw, &ui.sw_mic, &ui.sw_sys] {
             let w = Rc::downgrade(&ui);
             sw.connect_active_notify(move |_| { if let Some(u) = w.upgrade() { u.sources_changed(); } });
         }
-        for dd in [&ui.dd_cam, &ui.dd_mic, &ui.dd_sys] {
+        for dd in [&ui.cam[0].dd, &ui.cam[1].dd, &ui.dd_mic, &ui.dd_sys] {
             let w = Rc::downgrade(&ui);
             dd.connect_selected_notify(move |_| { if let Some(u) = w.upgrade() { u.sources_changed(); } });
         }
@@ -552,7 +604,9 @@ impl RecorderUi {
     fn reload_devices(&self) {
         let was = self.loading.replace(true);
         let s = self.app.upgrade().map(|a| a.settings.borrow().clone()).unwrap_or_default();
-        let cams = if fake() { vec![Dev { id: "/dev/video0".into(), name: "Testkamera".into(), default: true }] } else { devices::cameras() };
+        let cams = if fake() {
+            vec![Dev { id: "/dev/video0".into(), name: "Testkamera".into(), default: true }, Dev { id: "/dev/video1".into(), name: "Testkamera 2".into(), default: false }]
+        } else { devices::cameras() };
         let (mics, outs) = if fake() { (vec![Dev { id: String::new(), name: "Testmikrofon".into(), default: true }], vec![Dev { id: "@DEFAULT_MONITOR@".into(), name: "Testausgabe".into(), default: true }]) } else { devices::audio_devices() };
         let fill = |dd: &gtk::DropDown, list: &[Dev], wanted: &str, empty: &str| {
             let names: Vec<&str> = if list.is_empty() { vec![empty] } else { list.iter().map(|d| d.name.as_str()).collect() };
@@ -561,10 +615,23 @@ impl RecorderUi {
             dd.set_selected(idx as u32);
             dd.set_sensitive(!list.is_empty());
         };
-        fill(&self.dd_cam, &cams, &s.camera_device, "Keine Kamera gefunden");
+        fill(&self.cam[0].dd, &cams, &s.camera_device, "Keine Kamera gefunden");
+        // Kamera 2: gemerktes Gerät, sonst das erste, das nicht schon Kamera 1 ist
+        let first = cams.get(self.cam[0].dd.selected() as usize).map(|d| d.id.clone()).unwrap_or_default();
+        let want2 = if cams.iter().any(|d| d.id == s.camera2_device) && s.camera2_device != first { s.camera2_device.clone() } else { cams.iter().find(|d| d.id != first).map(|d| d.id.clone()).unwrap_or_default() };
+        fill(&self.cam[1].dd, &cams, &want2, "Keine Kamera gefunden");
         fill(&self.dd_mic, &mics, &s.mic_device, "Kein Mikrofon gefunden");
         fill(&self.dd_sys, &outs, &s.system_device, "Keine Ausgabe gefunden");
-        if cams.is_empty() { self.sw_cam.set_active(false); self.sw_cam.set_sensitive(false); }
+        if cams.is_empty() { self.cam[0].sw.set_active(false); self.cam[0].sw.set_sensitive(false); }
+        // Für eine zweite Kamera braucht es ein zweites Gerät.
+        if cams.len() < 2 {
+            self.cam[1].sw.set_active(false);
+            self.cam[1].sw.set_sensitive(false);
+            self.cam[1].sw.set_tooltip_text(Some("Es ist nur eine Kamera angeschlossen."));
+        } else {
+            self.cam[1].sw.set_sensitive(true);
+            self.cam[1].sw.set_tooltip_text(None);
+        }
         *self.cams.borrow_mut() = cams;
         *self.mics.borrow_mut() = mics;
         *self.outs.borrow_mut() = outs;
@@ -579,7 +646,8 @@ impl RecorderUi {
         RecOptions {
             screen: self.sw_screen.is_active(),
             cursor_data: self.cb_cursor.is_active(),
-            camera: if self.sw_cam.is_active() { Self::selected(&self.cams, &self.dd_cam) } else { None },
+            camera: if self.cam[0].sw.is_active() { Self::selected(&self.cams, &self.cam[0].dd) } else { None },
+            camera2: if self.cam[1].sw.is_active() { Self::selected(&self.cams, &self.cam[1].dd) } else { None },
             mic: if self.sw_mic.is_active() { Self::selected(&self.mics, &self.dd_mic) } else { None },
             system: if self.sw_sys.is_active() { Self::selected(&self.outs, &self.dd_sys) } else { None },
             fps: if self.dd_fps.selected() == 1 { 60 } else { 30 },
@@ -594,11 +662,17 @@ impl RecorderUi {
         let Some(app) = self.app.upgrade() else { return };
         let mut s = app.settings.borrow_mut();
         s.rec_screen = self.sw_screen.is_active();
-        s.rec_camera = self.sw_cam.is_active();
-        s.cam_bg_mode = self.dd_bg.selected().min(3);
+        s.rec_camera = self.cam[0].sw.is_active();
+        s.rec_camera2 = self.cam[1].sw.is_active();
+        s.cam_bg_on = self.cam[0].cb_bg.is_active();
+        s.cam_bg_kind = self.cam[0].dd_bg.selected().min(2) + 1;
+        s.cam_bg_mode = self.cam[0].bg_mode();
+        s.cam2_bg_on = self.cam[1].cb_bg.is_active();
+        s.cam2_bg_kind = self.cam[1].dd_bg.selected().min(2) + 1;
         s.rec_mic = self.sw_mic.is_active();
         s.rec_system = self.sw_sys.is_active();
-        if let Some(d) = Self::selected(&self.cams, &self.dd_cam) { s.camera_device = d; }
+        if let Some(d) = Self::selected(&self.cams, &self.cam[0].dd) { s.camera_device = d; }
+        if let Some(d) = Self::selected(&self.cams, &self.cam[1].dd) { s.camera2_device = d; }
         if let Some(d) = Self::selected(&self.mics, &self.dd_mic) { s.mic_device = d; }
         if let Some(d) = Self::selected(&self.outs, &self.dd_sys) { s.system_device = d; }
         s.rec_fps = if self.dd_fps.selected() == 1 { 60 } else { 30 };
@@ -628,29 +702,34 @@ impl RecorderUi {
         if self.is_recording() || !self.window.is_visible() { return; }
         let o = self.options();
         let mut p = self.previews.borrow_mut();
-        p.camera = None;
+        p.camera = [None, None];
         p.mic = None;
         p.system = None;
-        *self.cam_surf.borrow_mut() = None;
-        if let Some(cam) = &o.camera {
+        let settings = self.app.upgrade().map(|a| a.settings.borrow().clone()).unwrap_or_default();
+        for (k, dev) in [o.camera.clone(), o.camera2.clone()].into_iter().enumerate() {
+            *self.cam[k].surf.borrow_mut() = None;
+            let Some(cam) = dev else { continue };
+            // Dasselbe Gerät lässt sich nicht zweimal öffnen
+            if k == 1 && o.camera.as_deref() == Some(cam.as_str()) && !fake() { continue; }
             let src = if fake() {
-                "videotestsrc is-live=true pattern=smpte ! video/x-raw,width=640,height=360".to_string()
+                format!("videotestsrc is-live=true pattern={} ! video/x-raw,width=640,height=360", if k == 0 { "smpte" } else { "snow" })
             } else {
-                match devices::camera_format(cam) {
+                match devices::camera_format(&cam) {
                     Some((caps, true)) => format!("v4l2src device={cam} ! {caps} ! jpegdec"),
                     Some((caps, false)) => format!("v4l2src device={cam} ! {caps}"),
                     None => format!("v4l2src device={cam} ! decodebin"),
                 }
             };
             // Vorschau mit dem gewählten Hintergrund (die Aufnahme selbst bleibt unverändert)
-            let (bg_mode, bg_image) = self.app.upgrade().map(|a| { let s = a.settings.borrow(); (s.cam_bg_mode, s.cam_bg_image.clone()) }).unwrap_or((0, String::new()));
+            let bg_mode = self.cam[k].bg_mode();
+            let bg_image = settings.cam_bg(k + 1).1;
             let src = match bg_mode {
                 0 => src,
                 1 => format!("{src} ! videoconvert ! videoscale ! video/x-raw,format=BGRA,height=200 ! wsperson bg-mode=4"),
                 3 if !bg_image.is_empty() => format!("{src} ! videoconvert ! videoscale ! video/x-raw,format=BGRA,height=200 ! wsperson bg-mode=3 bg-path=\"{}\"", bg_image.replace('\\', "\\\\").replace('"', "\\\"")),
                 _ => format!("{src} ! videoconvert ! videoscale ! video/x-raw,format=BGRA,height=200 ! wsperson bg-mode=2"),
             };
-            p.camera = MiniPipe::video(&src, None);
+            p.camera[k] = MiniPipe::video(&src, None);
         }
         let audio_src = |dev: &str, fake_src: &str| {
             if fake() { fake_src.to_string() } else if dev.is_empty() { "pulsesrc client-name=WS.Video".to_string() } else { format!("pulsesrc device=\"{dev}\" client-name=WS.Video") }
@@ -658,7 +737,7 @@ impl RecorderUi {
         if let Some(m) = &o.mic { p.mic = MiniPipe::audio(&audio_src(m, "audiotestsrc is-live=true wave=ticks")); }
         if let Some(s) = &o.system { p.system = MiniPipe::audio(&audio_src(s, "audiotestsrc is-live=true volume=0.05")); }
         drop(p);
-        self.cam_area.queue_draw();
+        for c in &self.cam { c.area.queue_draw(); }
     }
 
     fn tick(&self) {
@@ -687,9 +766,10 @@ impl RecorderUi {
         }
         if !self.window.is_visible() { return; }
         let mut p = self.previews.borrow_mut();
-        if let Some(c) = p.camera.as_mut() {
+        for (k, c) in p.camera.iter_mut().enumerate() {
+            let Some(c) = c.as_mut() else { continue };
             c.poll();
-            if let Some(f) = c.frame.lock().unwrap().take() { *self.cam_surf.borrow_mut() = super::frame_surface(&f); self.cam_area.queue_draw(); }
+            if let Some(f) = c.frame.lock().unwrap().take() { *self.cam[k].surf.borrow_mut() = super::frame_surface(&f); self.cam[k].area.queue_draw(); }
         }
         if let Some(c) = p.screen.as_mut() {
             c.poll();
@@ -783,8 +863,12 @@ impl RecorderUi {
     async fn start_recording(self: Rc<Self>) {
         if self.busy.get() || self.is_recording() { return; }
         let mut opts = self.options();
-        if !opts.screen && opts.camera.is_none() && opts.mic.is_none() && opts.system.is_none() {
+        if !opts.screen && opts.camera.is_none() && opts.camera2.is_none() && opts.mic.is_none() && opts.system.is_none() {
             self.set_status("Bitte mindestens eine Quelle einschalten.", true);
+            return;
+        }
+        if opts.camera.is_some() && opts.camera == opts.camera2 && !fake() {
+            self.set_status("Kamera und Kamera 2 sind dasselbe Gerät. Bitte für Kamera 2 eine andere Kamera wählen.", true);
             return;
         }
         self.busy.set(true);
@@ -877,7 +961,10 @@ impl RecorderUi {
                     let missing = r.missing_sources();
                     r.discard();
                     // Ursache eingrenzen: einzelne Quelle abschalten oder nächsten Encoder probieren
-                    if source == "cam" || (source.is_empty() && missing == vec!["Kamera"]) {
+                    if source == "cam2" || (source.is_empty() && missing == vec!["Kamera 2"]) {
+                        notes.push(format!("Kamera 2 abgeschaltet: {err}"));
+                        opts.camera2 = None;
+                    } else if source == "cam" || (source.is_empty() && missing == vec!["Kamera"]) {
                         notes.push(format!("Kamera abgeschaltet: {err}"));
                         opts.camera = None;
                     } else if source == "mic" || (source.is_empty() && missing == vec!["Mikrofon"]) {
@@ -890,7 +977,7 @@ impl RecorderUi {
                         notes.push(format!("Versuch mit {}{} fehlgeschlagen: {err}", att.encoder, if att.limit_rate { "" } else { " (ohne Bildraten-Vorgabe)" }));
                         atts.remove(0);
                     }
-                    if !opts.screen && opts.camera.is_none() && opts.mic.is_none() && opts.system.is_none() { break; }
+                    if !opts.screen && opts.camera.is_none() && opts.camera2.is_none() && opts.mic.is_none() && opts.system.is_none() { break; }
                 }
                 Err(e) => {
                     notes.push(format!("{e}"));

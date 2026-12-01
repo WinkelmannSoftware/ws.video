@@ -15,6 +15,8 @@ pub struct RecOptions {
     pub cursor_data: bool,
     /// Gerätepfad der Kamera
     pub camera: Option<String>,
+    /// Gerätepfad der zweiten Kamera (z. B. für ein zweites Gerät oder den Blick auf den Tisch)
+    pub camera2: Option<String>,
     /// Pulse-Gerätename (leer = Standard)
     pub mic: Option<String>,
     pub system: Option<String>,
@@ -108,7 +110,12 @@ const SCREEN: usize = 0;
 const CAMERA: usize = 1;
 const MIC: usize = 2;
 const SYSTEM: usize = 3;
-const NAMES: [&str; 4] = ["scr", "cam", "mic", "sys"];
+const CAMERA2: usize = 4;
+/// Zahl der Quellen (Bildschirm, Kamera, Mikrofon, Systemton, Kamera 2)
+const N: usize = 5;
+const NAMES: [&str; N] = ["scr", "cam", "mic", "sys", "cam2"];
+const LABELS: [&str; N] = ["Bildschirm", "Kamera", "Mikrofon", "Systemton", "Kamera 2"];
+fn is_video(i: usize) -> bool { i == SCREEN || i == CAMERA || i == CAMERA2 }
 /// Bildrate, auf die die Kamera begrenzt wird
 const CAM_FPS: u32 = 30;
 
@@ -134,13 +141,14 @@ struct VideoStats {
 }
 
 struct Shared {
-    video: [VideoStats; 2],
+    /// je Quelle (nur die Bildquellen werden gezählt)
+    video: [VideoStats; N],
     paused: AtomicBool,
     pause_start: AtomicU64,
     resume_at: AtomicU64,
     pause_total: AtomicU64,
-    first: [AtomicU64; 4],
-    last: [AtomicU64; 4],
+    first: [AtomicU64; N],
+    last: [AtomicU64; N],
     stop: AtomicBool,
 }
 
@@ -167,6 +175,7 @@ pub struct RecResult {
     pub dir: PathBuf,
     pub screen: Option<RecFile>,
     pub camera: Option<RecFile>,
+    pub camera2: Option<RecFile>,
     pub mic: Option<RecFile>,
     pub system: Option<RecFile>,
     pub cursor: Option<String>,
@@ -179,7 +188,7 @@ pub struct Recording {
     pipeline: gst::Pipeline,
     shared: Arc<Shared>,
     pub dir: PathBuf,
-    files: [Option<String>; 4],
+    files: [Option<String>; N],
     levels: [f32; 2],
     cam_frame: Arc<Mutex<Option<Frame>>>,
     cursor: Arc<Mutex<CursorData>>,
@@ -204,6 +213,7 @@ struct RecInfo {
     screen_src: (u32, u32),
     screen_rec: (u32, u32),
     camera: (u32, u32),
+    camera2: (u32, u32),
     nominal: bool,
     calm: bool,
 }
@@ -264,7 +274,7 @@ mod calm {
 }
 
 /// Elemente, deren Threads rechnen (hinter diesen Warteschlangen laufen Umwandlung und Encoder).
-const CALM: [&str; 4] = ["scr_q", "scr_q2", "cam_q", "cam_q2"];
+const CALM: [&str; 6] = ["scr_q", "scr_q2", "cam_q", "cam_q2", "cam2_q", "cam2_q2"];
 
 /// Farbformat, in dem der Encoder die Bilder bekommt. Ohne Vorgabe handelt die Umwandlung bei x264enc das
 /// verlustärmste Format aus (4:4:4), das doppelt so viel Rechenzeit kostet und kaum ein Abspieler flüssig zeigt.
@@ -325,7 +335,7 @@ impl Recording {
         let dir = new_session_dir();
         let fps = opts.fps.clamp(5, 60);
         let mut desc = String::new();
-        let mut files: [Option<String>; 4] = [None, None, None, None];
+        let mut files: [Option<String>; N] = Default::default();
         let mut notes = Vec::new();
         let enc = &attempt.encoder;
         let parse = if has_element("h264parse") { "! h264parse " } else { "" };
@@ -431,26 +441,39 @@ impl Recording {
         }
         for s in screens { if let Some(fd) = s.fd { fd_keep.push(fd); } }
 
-        if let Some(cam) = &opts.camera {
-            let path = dir.join("kamera.mkv").to_string_lossy().to_string();
-            // Quelle, danach die Entkopplung, erst dann das Dekodieren (MJPEG) und Umwandeln
+        // Kameras: Quelle, danach die Entkopplung, erst dann das Dekodieren (MJPEG) und Umwandeln.
+        // Die Vorschau in der Steuerleiste zeigt die erste eingeschaltete Kamera.
+        let mut preview_done = false;
+        for (idx, name, dev, file, fake_var, pattern) in [
+            (CAMERA, "cam", &opts.camera, "kamera.mkv", "WS_FAKE_CAM", "smpte"),
+            (CAMERA2, "cam2", &opts.camera2, "kamera2.mkv", "WS_FAKE_CAM2", "snow"),
+        ] {
+            let Some(cam) = dev else { continue };
+            if idx == CAMERA2 && opts.camera.as_deref() == Some(cam.as_str()) && !fake() {
+                anyhow::bail!("Kamera und Kamera 2 sind dasselbe Gerät. Bitte für Kamera 2 eine andere Kamera wählen.");
+            }
+            let path = dir.join(file).to_string_lossy().to_string();
             let (src, decode, size) = if fake() {
-                (fake_source("WS_FAKE_CAM", "cam", "videotestsrc name=cam is-live=true pattern=smpte ! video/x-raw,width=1280,height=720,framerate=30/1"), "", (0, 0))
+                (fake_source(fake_var, name, &format!("videotestsrc name={name} is-live=true pattern={pattern} ! video/x-raw,width=1280,height=720,framerate=30/1")), "", (0, 0))
             } else {
                 match devices::camera_format(cam) {
-                    Some((caps, jpeg)) => (format!("v4l2src name=cam device={cam} ! {caps}"), if jpeg { " ! jpegdec" } else { "" }, caps_size(&caps).unwrap_or((0, 0))),
-                    None => (format!("v4l2src name=cam device={cam}"), " ! decodebin", (0, 0)),
+                    Some((caps, jpeg)) => (format!("v4l2src name={name} device={cam} ! {caps}"), if jpeg { " ! jpegdec" } else { "" }, caps_size(&caps).unwrap_or((0, 0))),
+                    None => (format!("v4l2src name={name} device={cam}"), " ! decodebin", (0, 0)),
                 }
             };
             let caps = if pin.is_empty() { String::new() } else { format!(" ! video/x-raw,{pin}") };
+            let preview = if preview_done { String::new() } else {
+                format!("{name}t. ! queue leaky=downstream max-size-buffers=1 ! videoscale ! videoconvert ! video/x-raw,format=BGRx,height=180,pixel-aspect-ratio=1/1 ! appsink name=campreview drop=true max-buffers=1 sync=false")
+            };
+            preview_done = true;
             desc += &format!(
-                "{src} ! {}{decode} ! videoconvert{caps}{} ! tee name=camt \
-                 camt. ! {} ! {enc} name=cam_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{path}\" \
-                 camt. ! queue leaky=downstream max-size-buffers=1 ! videoscale ! videoconvert ! video/x-raw,format=BGRx,height=180,pixel-aspect-ratio=1/1 ! appsink name=campreview drop=true max-buffers=1 sync=false\n",
-                decouple("cam_q"), rate_caps(CAM_FPS), before_enc("cam_q2")
+                "{src} ! {}{decode} ! videoconvert{caps}{} ! tee name={name}t \
+                 {name}t. ! {} ! {enc} name={name}_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{path}\" \
+                 {preview}\n",
+                decouple(&format!("{name}_q")), rate_caps(CAM_FPS), before_enc(&format!("{name}_q2"))
             );
-            info.camera = size;
-            files[CAMERA] = Some(path);
+            if idx == CAMERA { info.camera = size; } else { info.camera2 = size; }
+            files[idx] = Some(path);
         }
         let audio = |name: &str, device: &str, file: &str, fake_src: &str| -> String {
             let src = if fake() {
@@ -482,13 +505,13 @@ impl Recording {
         pipeline.use_clock(Some(&gst::SystemClock::obtain()));
 
         // Encoder einstellen. Bei x264enc ist die Datenrate nur eine Obergrenze (feste Qualität), siehe `encoder_settings`.
-        let cam_size = if info.camera.0 > 0 { info.camera } else { (1280, 720) };
-        for (name, (w, h), f) in [("scr_enc", info.screen_rec, fps), ("cam_enc", cam_size, CAM_FPS)] {
+        let cam_size = |s: (u32, u32)| if s.0 > 0 { s } else { (1280, 720) };
+        for (name, (w, h), f) in [("scr_enc", info.screen_rec, fps), ("cam_enc", cam_size(info.camera), CAM_FPS), ("cam2_enc", cam_size(info.camera2), CAM_FPS)] {
             let Some(e) = pipeline.by_name(name) else { continue };
             let kbps = record_bitrate(w, h, f);
             let kbps = if attempt.on_gpu { kbps * 6 / 10 } else { kbps };
             for (k, v) in engine::encoder_settings(enc, kbps, f, true) { safe_set(&e, &k, &v); }
-            if enc == "x264enc" && name == "cam_enc" {
+            if enc == "x264enc" && name != "scr_enc" {
                 safe_set(&e, "quantizer", "23");
                 // Das kleine Kamerabild soll dem Bildschirm keine Rechenzeit streitig machen.
                 if opts.screen { safe_set(&e, "threads", "2"); }
@@ -496,13 +519,13 @@ impl Recording {
         }
 
         let shared = Arc::new(Shared {
-            video: [VideoStats::default(), VideoStats::default()],
+            video: Default::default(),
             paused: AtomicBool::new(false),
             pause_start: AtomicU64::new(0),
             resume_at: AtomicU64::new(0),
             pause_total: AtomicU64::new(0),
-            first: [AtomicU64::new(NONE), AtomicU64::new(NONE), AtomicU64::new(NONE), AtomicU64::new(NONE)],
-            last: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            first: std::array::from_fn(|_| AtomicU64::new(NONE)),
+            last: std::array::from_fn(|_| AtomicU64::new(0)),
             stop: AtomicBool::new(false),
         });
 
@@ -512,7 +535,7 @@ impl Recording {
             let Some(el) = pipeline.by_name(name) else { continue };
             let Some(pad) = el.static_pad("src") else { continue };
             let sh = shared.clone();
-            let video = i == SCREEN || i == CAMERA;
+            let video = is_video(i);
             let period = 1_000_000_000u64 / if i == SCREEN { fps } else { CAM_FPS } as u64;
             pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
                 let Some(gst::PadProbeData::Buffer(ref mut buffer)) = info.data else { return gst::PadProbeReturn::Ok };
@@ -569,7 +592,7 @@ impl Recording {
             });
         }
         // Zählstellen hinter der Entkopplung und hinter dem Encoder
-        for (i, q, e) in [(SCREEN, "scr_q", "scr_enc"), (CAMERA, "cam_q", "cam_enc")] {
+        for (i, q, e) in [(SCREEN, "scr_q", "scr_enc"), (CAMERA, "cam_q", "cam_enc"), (CAMERA2, "cam2_q", "cam2_enc")] {
             if let Some(pad) = pipeline.by_name(q).and_then(|el| el.static_pad("src")) {
                 let sh = shared.clone();
                 pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| { sh.video[i].passed.fetch_add(1, Ordering::Relaxed); gst::PadProbeReturn::Ok });
@@ -761,12 +784,11 @@ impl Recording {
 
     /// Sind von allen eingeschalteten Quellen Daten angekommen?
     pub fn has_data(&self) -> bool {
-        (0..4).all(|i| self.files[i].is_none() || self.shared.first[i].load(Ordering::SeqCst) != NONE)
+        (0..N).all(|i| self.files[i].is_none() || self.shared.first[i].load(Ordering::SeqCst) != NONE)
     }
     pub fn screen_has_data(&self) -> bool { self.files[SCREEN].is_none() || self.shared.first[SCREEN].load(Ordering::SeqCst) != NONE }
     pub fn missing_sources(&self) -> Vec<&'static str> {
-        let labels = ["Bildschirm", "Kamera", "Mikrofon", "Systemton"];
-        (0..4).filter(|i| self.files[*i].is_some() && self.shared.first[*i].load(Ordering::SeqCst) == NONE).map(|i| labels[i]).collect()
+        (0..N).filter(|i| self.files[*i].is_some() && self.shared.first[*i].load(Ordering::SeqCst) == NONE).map(|i| LABELS[i]).collect()
     }
 
     fn running_ns(&self) -> u64 { self.pipeline.current_running_time().map(|t| t.nseconds()).unwrap_or(0) }
@@ -795,7 +817,8 @@ impl Recording {
     pub fn cam_frame(&self) -> Option<Frame> { self.cam_frame.lock().unwrap().clone() }
     /// Beim Folgen: Nummer des gerade gezeigten Bildschirms (ab 1), sonst None.
     pub fn active_screen(&self) -> Option<usize> { self.follow.as_ref().map(|f| f.0.load(Ordering::SeqCst) + 1) }
-    pub fn has_camera(&self) -> bool { self.files[CAMERA].is_some() }
+    /// Läuft mindestens eine Kamera (für das Vorschaubild der Steuerleiste)?
+    pub fn has_camera(&self) -> bool { self.files[CAMERA].is_some() || self.files[CAMERA2].is_some() }
     pub fn has_mic(&self) -> bool { self.files[MIC].is_some() }
     pub fn has_system(&self) -> bool { self.files[SYSTEM].is_some() }
 
@@ -838,13 +861,13 @@ impl Recording {
     pub fn stop(mut self) -> RecResult {
         let duration = self.elapsed();
         let clean = self.shutdown(true);
-        let firsts: Vec<Option<f64>> = (0..4).map(|i| {
+        let firsts: Vec<Option<f64>> = (0..N).map(|i| {
             let f = self.shared.first[i].load(Ordering::SeqCst);
             if self.files[i].is_some() && f != NONE { Some(f as f64 / 1e9) } else { None }
         }).collect();
         let min = firsts.iter().flatten().cloned().fold(f64::INFINITY, f64::min);
         let mut notes = std::mem::take(&mut self.notes);
-        let labels = ["Bildschirm", "Kamera", "Mikrofon", "Systemton"];
+        let labels = LABELS;
         let file = |i: usize, notes: &mut Vec<String>| -> Option<RecFile> {
             let path = self.files[i].clone()?;
             match firsts[i] {
@@ -858,6 +881,7 @@ impl Recording {
         };
         let screen = file(SCREEN, &mut notes);
         let camera = file(CAMERA, &mut notes);
+        let camera2 = file(CAMERA2, &mut notes);
         let mic = file(MIC, &mut notes);
         let system = file(SYSTEM, &mut notes);
         let mut cursor_path = None;
@@ -873,16 +897,16 @@ impl Recording {
         if !clean && self.error.is_none() {
             notes.push("Die Aufnahme ließ sich nicht sauber abschließen, am Ende können Bilder fehlen.".to_string());
         }
-        let present = [screen.is_some(), camera.is_some(), mic.is_some(), system.is_some()];
+        let present = [screen.is_some(), camera.is_some(), mic.is_some(), system.is_some(), camera2.is_some()];
         self.diagnose(duration, clean, &present, &mut notes);
-        RecResult { dir: self.dir.clone(), screen, camera, mic, system, cursor: cursor_path, duration, encoder: self.attempt.encoder.clone(), notes }
+        RecResult { dir: self.dir.clone(), screen, camera, camera2, mic, system, cursor: cursor_path, duration, encoder: self.attempt.encoder.clone(), notes }
     }
 
     /// Diagnose der Aufnahme: schreibt `diagnose.txt` in den Aufnahmeordner und ergänzt Hinweise, wenn etwas
     /// nicht in Ordnung war (Rechner überlastet, Kamera liefert zu wenige Bilder, Bild und Ton enden ungleich).
-    fn diagnose(&self, duration: f64, clean: bool, present: &[bool; 4], notes: &mut Vec<String>) {
+    fn diagnose(&self, duration: f64, clean: bool, present: &[bool; N], notes: &mut Vec<String>) {
         let sh = &self.shared;
-        let labels = ["Bildschirm", "Kamera", "Mikrofon", "Systemton"];
+        let labels = LABELS;
         let de = |v: f64, n: usize| format!("{v:.n$}").replace('.', ",");
         let mut out = String::new();
         let now = gst::glib::DateTime::now_local().ok().and_then(|d| d.format("%d.%m.%Y %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
@@ -894,7 +918,7 @@ impl Recording {
         out += &format!("Rechnende Threads mit niedrigerer Priorität: {}, Nenn-Bildrate für den Encoder: {}\n", if self.info.calm { "ja" } else { "nein" }, if self.info.nominal { "ja" } else { "nein" });
         // Ende jeder Spur auf der gemeinsamen Uhr (Sekunden seit Start der Aufnahme, ohne Pausen)
         let mut ends: Vec<(usize, f64)> = Vec::new();
-        for i in 0..4 {
+        for i in 0..N {
             if self.files[i].is_none() { continue; }
             out += &format!("\n{}\n", labels[i]);
             let first = sh.first[i].load(Ordering::SeqCst);
@@ -906,7 +930,7 @@ impl Recording {
             let end = first as f64 / 1e9 + last;
             ends.push((i, end));
             let size = self.files[i].as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-            if i == SCREEN || i == CAMERA {
+            if is_video(i) {
                 let st = &sh.video[i];
                 let (seen, kept, passed, encoded) = (st.seen.load(Ordering::Relaxed), st.kept.load(Ordering::Relaxed), st.passed.load(Ordering::Relaxed), st.encoded.load(Ordering::Relaxed));
                 // Bis zu zwei Bilder dürfen beim Beenden noch in der Entkopplung liegen.
@@ -918,7 +942,8 @@ impl Recording {
                     let (s, r) = (self.info.screen_src, self.info.screen_rec);
                     (self.info.fps, if s == r { format!("{}×{}", s.0, s.1) } else { format!("{}×{} (Bildschirm {}×{})", r.0, r.1, s.0, s.1) })
                 } else {
-                    (CAM_FPS, if self.info.camera.0 > 0 { format!("{}×{}", self.info.camera.0, self.info.camera.1) } else { "Größe laut Kamera".to_string() })
+                    let c = if i == CAMERA { self.info.camera } else { self.info.camera2 };
+                    (CAM_FPS, if c.0 > 0 { format!("{}×{}", c.0, c.1) } else { "Größe laut Kamera".to_string() })
                 };
                 out += &format!("  Größe: {size_text}, höchstens {limit} Bilder/s\n");
                 out += &format!("  von der Quelle geliefert:            {seen}\n");
@@ -934,10 +959,10 @@ impl Recording {
                         labels[i], de(pct, 0)
                     ));
                 }
-                if i == CAMERA && last > 5.0 && (kept as f64 / last) < 20.0 {
+                if i != SCREEN && last > 5.0 && (kept as f64 / last) < 20.0 {
                     notes.push(format!(
-                        "Die Kamera lieferte nur {} Bilder/s. Viele Kameras senken bei wenig Licht die Bildrate: mehr Licht hilft, oder die Belichtungsautomatik der Kamera ausschalten.",
-                        de(kept as f64 / last, 0)
+                        "{} lieferte nur {} Bilder/s. Viele Kameras senken bei wenig Licht die Bildrate: mehr Licht hilft, oder die Belichtungsautomatik der Kamera ausschalten.",
+                        if i == CAMERA { "Die Kamera" } else { "Kamera 2" }, de(kept as f64 / last, 0)
                     ));
                 }
             }

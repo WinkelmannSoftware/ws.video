@@ -28,9 +28,19 @@ pub struct Settings {
     pub export_hardware: bool,
     pub export_codec: u32,
     pub export_quality: u32,
-    /// Kamera-Hintergrund für neue Aufnahmen (0 Original, 1 entfernen, 2 unscharf, 3 Bild)
+    /// Kamera-Hintergrund für neue Aufnahmen (0 Original, 1 entfernen, 2 unscharf, 3 Bild).
+    /// Bleibt aus Gründen der Verträglichkeit erhalten; maßgeblich sind `cam_bg_on` und `cam_bg_kind`.
     pub cam_bg_mode: u32,
     pub cam_bg_image: String,
+    /// Hintergrund der Kamera austauschen ja/nein und wie (1 entfernen, 2 unscharf, 3 Bild; 0 = noch nicht gesetzt)
+    pub cam_bg_on: bool,
+    pub cam_bg_kind: u32,
+    /// zweite Kamera: eingeschaltet, Gerät, Hintergrund (standardmäßig unverändert)
+    pub rec_camera2: bool,
+    pub camera2_device: String,
+    pub cam2_bg_on: bool,
+    pub cam2_bg_kind: u32,
+    pub cam2_bg_image: String,
     /// AppImage-Datei, für die schon nach dem Eintrag ins Startmenü gefragt wurde
     pub menu_asked: String,
 }
@@ -61,6 +71,13 @@ impl Default for Settings {
             export_quality: 1,
             cam_bg_mode: 0,
             cam_bg_image: String::new(),
+            cam_bg_on: false,
+            cam_bg_kind: 0,
+            rec_camera2: false,
+            camera2_device: String::new(),
+            cam2_bg_on: false,
+            cam2_bg_kind: 1,
+            cam2_bg_image: String::new(),
             menu_asked: String::new(),
         }
     }
@@ -74,7 +91,23 @@ fn path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        let mut s: Settings = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        // Einstellungen bis 0.9.0 kannten nur eine Auswahl (0 = Original): in Schalter und Art aufteilen
+        if s.cam_bg_kind == 0 {
+            s.cam_bg_on = s.cam_bg_mode > 0;
+            s.cam_bg_kind = if s.cam_bg_mode > 0 { s.cam_bg_mode.min(3) } else { 1 };
+        }
+        s.cam_bg_kind = s.cam_bg_kind.clamp(1, 3);
+        s.cam2_bg_kind = s.cam2_bg_kind.clamp(1, 3);
+        s
+    }
+    /// Hintergrund-Modus der Kamera `n` (1 oder 2) für neue Aufnahmen: 0 = Original, sonst 1 bis 3; dazu das Bild.
+    pub fn cam_bg(&self, n: usize) -> (u32, String) {
+        if n == 2 {
+            (if self.cam2_bg_on { self.cam2_bg_kind.clamp(1, 3) } else { 0 }, self.cam2_bg_image.clone())
+        } else {
+            (if self.cam_bg_on { self.cam_bg_kind.clamp(1, 3) } else { 0 }, self.cam_bg_image.clone())
+        }
     }
     pub fn save(&self) {
         if let Ok(s) = serde_json::to_string_pretty(self) { let _ = std::fs::write(path(), s); }

@@ -1,6 +1,6 @@
 [package]
 name = "ws-video"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 description = "WS.Video – Bildschirmrekorder und Videoeditor für Linux (Wayland)"
 license = "GPL-3.0-or-later"

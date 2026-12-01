@@ -49,23 +49,25 @@ pub fn clip_from_media(p: &mut Project, m: &MediaItem, start: f64, track: Option
     id
 }
 
-/// Projekt aus einer Aufnahme: jede Quelle auf einer eigenen Spur, Kamera als Kreis unten rechts.
-pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: (BgMode, String)) -> Project {
+/// Projekt aus einer Aufnahme: jede Quelle auf einer eigenen Spur, Kamera als Kreis unten rechts,
+/// Kamera 2 als Bild-im-Bild unten links. `cam_bg`: Hintergrund je Kamera (erste, zweite).
+pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String); 2]) -> Project {
     let mut p = Project { tracks: vec![], next_id: 1, fps, ..Default::default() };
     let screen = r.screen.as_ref().and_then(|f| media_item(&f.path).ok().map(|m| (m, f.offset)));
     let camera = r.camera.as_ref().and_then(|f| media_item(&f.path).ok().map(|m| (m, f.offset)));
+    let camera2 = r.camera2.as_ref().and_then(|f| media_item(&f.path).ok().map(|m| (m, f.offset)));
     let mic = r.mic.as_ref().and_then(|f| media_item(&f.path).ok().map(|m| (m, f.offset)));
     let system = r.system.as_ref().and_then(|f| media_item(&f.path).ok().map(|m| (m, f.offset)));
     if let Some((m, _)) = &screen {
         // Projektgröße = Aufnahmegröße (gerade Zahlen)
         p.width = (m.width / 2 * 2).max(320);
         p.height = (m.height / 2 * 2).max(240);
-    } else if let Some((m, _)) = &camera {
+    } else if let Some((m, _)) = camera.as_ref().or(camera2.as_ref()) {
         p.width = (m.width / 2 * 2).max(320);
         p.height = (m.height / 2 * 2).max(240);
     }
     // Das Projekt beginnt mit dem ersten Bild: Ton, der etwas früher einsetzt, wird vorn entsprechend gekürzt.
-    let t0 = [&screen, &camera].iter().filter_map(|s| s.as_ref().map(|x| x.1)).fold(f64::INFINITY, f64::min);
+    let t0 = [&screen, &camera, &camera2].iter().filter_map(|s| s.as_ref().map(|x| x.1)).fold(f64::INFINITY, f64::min);
     let t0 = if t0.is_finite() { t0 } else { 0.0 };
     fn place(p: &mut Project, m: &MediaItem, off: f64, t0: f64, track: u64) -> u64 {
         let id = clip_from_media(p, m, (off - t0).max(0.0), Some(track));
@@ -100,14 +102,40 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: (BgMode, String))
         add_media(&mut p, m.clone());
         place(&mut p, &m, off, t0, t);
     }
+    // Kamera 2 (z. B. ein zweiter Laptop oder der Tisch): liegt über dem Bildschirm, unter der ersten Kamera.
+    // Mit Hauptbild als großes Bild-im-Bild unten links (Seitenverhältnis bleibt), sonst bildfüllend.
+    if let Some((mut m, off)) = camera2 {
+        m.name = "Kamera 2".into();
+        let t = p.add_track("Kamera 2");
+        add_media(&mut p, m.clone());
+        let id = place(&mut p, &m, off, t0, t);
+        let (cw, ch) = (p.width as f64, p.height as f64);
+        let main = has_screen || camera.is_some();
+        if let Some(c) = p.clip_mut(id) {
+            c.bg_mode = cam_bg[1].0;
+            c.bg_image = cam_bg[1].1.clone();
+            if main {
+                let margin = (ch * 0.04).round();
+                let ratio = if c.src_h > 0 { c.src_w as f64 / c.src_h as f64 } else { 16.0 / 9.0 };
+                let w = (cw * 0.34).round();
+                let h = (w / ratio).round();
+                c.w = w;
+                c.h = h;
+                c.x = margin;
+                c.y = ch - h - margin;
+                c.border = (ch * 0.004).round().max(2.0);
+                c.shadow = true;
+            }
+        }
+    }
     if let Some((mut m, off)) = camera {
         m.name = "Kamera".into();
         let t = p.add_track("Kamera");
         add_media(&mut p, m.clone());
         let id = place(&mut p, &m, off, t0, t);
         if let Some(c) = p.clip_mut(id) {
-            c.bg_mode = cam_bg.0;
-            c.bg_image = cam_bg.1.clone();
+            c.bg_mode = cam_bg[0].0;
+            c.bg_image = cam_bg[0].1.clone();
         }
         if has_screen {
             let (cw, ch) = (p.width as f64, p.height as f64);
@@ -127,6 +155,12 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: (BgMode, String))
                 c.border = (ch * 0.005).round().max(3.0);
                 c.shadow = true;
             }
+        }
+    }
+    // Ohne Bildschirm ist die erste Kamera das Hauptbild: Kamera 2 muss dann darüber liegen.
+    if !has_screen {
+        if let (Some(a), Some(b)) = (p.tracks.iter().position(|t| t.name == "Kamera 2"), p.tracks.iter().position(|t| t.name == "Kamera")) {
+            if a < b { p.tracks.swap(a, b); }
         }
     }
     while p.tracks.len() < 2 {

@@ -1,4 +1,4 @@
-# WS.Video 0.9.0
+# WS.Video 0.9.1
 
 Bildschirmrekorder und Videoeditor für Linux. Entwickelt für Omarchy (Arch + Hyprland), seit 0.9.0 auch als
 AppImage für Ubuntu ab 24.04, Linux Mint 22, Debian 13, Fedora ab 43 und Rocky Linux 10.
@@ -9,14 +9,14 @@ GNU General Public License Version 3 oder später (siehe `LIZENZ.txt`).
 
 Das AppImage ist eine einzelne Datei, die alles Nötige mitbringt. Es muss nichts installiert werden.
 
-1. Die Datei `WS.Video-0.9.0-x86_64.AppImage` herunterladen, zum Beispiel in den Ordner Downloads.
+1. Die Datei `WS.Video-0.9.1-x86_64.AppImage` herunterladen, zum Beispiel in den Ordner Downloads.
 2. Die Datei ausführbar machen: im Dateimanager Rechtsklick, „Eigenschaften“, „Als Programm ausführen“
-   erlauben. Im Terminal geht es mit `chmod +x ~/Downloads/WS.Video-0.9.0-x86_64.AppImage`.
+   erlauben. Im Terminal geht es mit `chmod +x ~/Downloads/WS.Video-0.9.1-x86_64.AppImage`.
 3. Doppelklick auf die Datei startet WS.Video.
 
 Beim ersten Start bietet WS.Video an, sich ins Startmenü einzutragen. Danach steht es bei den anderen
 Programmen, Projektdateien öffnen sich per Doppelklick, und im Terminal gibt es den Befehl `ws-video`.
-Die AppImage-Datei muss dafür an ihrem Platz bleiben. Nachholen: `./WS.Video-0.9.0-x86_64.AppImage --startmenue`,
+Die AppImage-Datei muss dafür an ihrem Platz bleiben. Nachholen: `./WS.Video-0.9.1-x86_64.AppImage --startmenue`,
 wieder entfernen: `--startmenue-entfernen`.
 
 Was auf welchem System geht:
@@ -28,7 +28,7 @@ Was auf welchem System geht:
 | Linux Mint (Cinnamon mit X11) | ja | noch nicht, in Arbeit | noch nicht, in Arbeit |
 
 Startet das AppImage nicht per Doppelklick, fehlt dem System meist FUSE. Dann im Terminal starten mit
-`./WS.Video-0.9.0-x86_64.AppImage --appimage-extract-and-run`.
+`./WS.Video-0.9.1-x86_64.AppImage --appimage-extract-and-run`.
 
 ## Fehlerbericht
 
@@ -36,7 +36,7 @@ Startet das AppImage nicht per Doppelklick, fehlt dem System meist FUSE. Dann im
 ws-video --fehlerbericht
 ```
 
-(ohne Startmenü-Eintrag: `./WS.Video-0.9.0-x86_64.AppImage --fehlerbericht`)
+(ohne Startmenü-Eintrag: `./WS.Video-0.9.1-x86_64.AppImage --fehlerbericht`)
 
 Der Befehl schreibt die Datei `ws-video-fehlerbericht.txt` in den Ordner Downloads. Sie enthält die Version von
 WS.Video, Angaben zum Betriebssystem (Distribution, Kern, Desktop, Wayland oder X11), zur Hardware (Prozessor,
@@ -51,8 +51,8 @@ Nach einem Absturz bietet WS.Video den Fehlerbericht beim nächsten Start von se
 ## Installieren unter Arch und Omarchy (ohne AppImage)
 
 ```bash
-tar xzf ws-video-0.9.0.tar.gz
-cd ws-video-0.9.0
+tar xzf ws-video-0.9.1.tar.gz
+cd ws-video-0.9.1
 ./install.sh
 ```
 
@@ -102,6 +102,19 @@ geworden sind. Normalerweise sind das:
 `ws-video --kuerzel` zeigt die Zeilen nur an, `ws-video --kuerzel-entfernen` nimmt sie wieder heraus.
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
+
+## Neu in 0.9.1
+
+**Zweite Kamera.** Im Aufnahmefenster gibt es jetzt die Karte „Kamera 2“. Damit lässt sich neben der Kamera,
+die dich filmt, eine zweite Kamera aufnehmen, zum Beispiel eine, die auf einen anderen Laptop oder den Tisch
+zeigt. Sie landet in `kamera2.mkv` und auf der eigenen Spur „Kamera 2“, im Editor als großes Bild unten links
+(das Seitenverhältnis bleibt). Für Kamera 2 muss ein anderes Gerät gewählt sein als für Kamera 1.
+
+**Hintergrund je Kamera ein und aus.** Jede Kamera hat den Haken „Hintergrund austauschen“. Ist er aus, bleibt
+das Kamerabild genau so, wie die Kamera es sieht, und nichts wird herausgeschnitten. Ist er an, wählst du
+darunter „entfernen“, „unscharf“ oder „eigenes Bild“. Bei Kamera 2 ist der Haken anfangs aus, damit z. B. ein
+gefilmter Laptop-Bildschirm vollständig sichtbar bleibt. Im Editor lässt sich das für jeden Clip weiter
+rechts unter „Hintergrund ersetzen“ umstellen („Aus (Original)“).
 
 ## Neu in 0.9.0
 
@@ -395,7 +408,7 @@ Fehlersuche: `WS_DEBUG=1 ws-video` im Terminal starten. Das Programm schreibt da
 ## Neu in 0.4.0
 
 - Kamera-Hintergrund ersetzen ohne grüne Wand: Das Programm erkennt die Person im Kamerabild.
-  - Vor der Aufnahme: im Aufnahmefenster bei "Kamera" den Hintergrund wählen (Original, entfernen, unscharf, eigenes Bild). Die kleine Vorschau zeigt das Ergebnis.
+  - Vor der Aufnahme: im Aufnahmefenster bei "Kamera" (und "Kamera 2") den Haken "Hintergrund austauschen" setzen und wählen: entfernen, unscharf, eigenes Bild. Ohne Haken bleibt das Bild original. Die kleine Vorschau zeigt das Ergebnis.
   - Nachträglich: Kamera-Clip auswählen, rechts "Hintergrund ersetzen" oder links "Effekte". Die Aufnahme selbst bleibt unverändert, du kannst jederzeit umstellen oder abschalten.
   - "Entfernen" macht den Hintergrund durchsichtig: Dann steht die Person frei über der Bildschirmaufnahme.
 - Die Erkennung nutzt das frei lizenzierte Selfie-Segmentierungsmodell von MediaPipe (Apache 2.0). Es ist im Programm enthalten und läuft auf deinem Rechner, es wird nichts ins Internet geschickt.
@@ -419,7 +432,8 @@ Fehlersuche: `WS_DEBUG=1 ws-video` im Terminal starten. Das Programm schreibt da
 
 ## Bedienen
 
-1. **Neue Aufnahme**: Bildschirm, Kamera, Mikrofon und Systemton einzeln einschalten, Gerät wählen.
+1. **Neue Aufnahme**: Bildschirm, Kamera, Kamera 2, Mikrofon und Systemton einzeln einschalten, Gerät wählen.
+   Bei jeder Kamera bestimmt der Haken „Hintergrund austauschen“, ob der Hintergrund getauscht wird.
    „Quelle wählen“ öffnet die Auswahl von Hyprland (Monitor, Fenster oder Bereich); alle drei Monitore
    stehen dort zur Wahl. Jede Quelle landet in einer eigenen Datei und auf einer eigenen Spur.
 2. **Steuerleiste**: Zeit, Pause, Neustart, Stopp, Kamerabild, Pegel. Nach „Stopp“ öffnet sich der Editor.
@@ -458,6 +472,12 @@ gst-inspect-1.0 | grep -E "vah264enc|nvh264enc|x264enc"   # Encoder
 ```
 
 ## Stand der Tests
+
+**0.9.1, zweite Kamera.** Im Testlabor geprüft: Aufnahme mit Bildschirm, zwei Testkameras und Mikrofon, ohne
+ausgelassene Bilder; Start und Stopp per Befehl; Übergabe an den Editor mit Kamera 2 unten links und Kamera 1
+als Kreis; Hintergrund je Kamera getrennt (Kamera 1 unscharf, Kamera 2 original); alte Einstellungen werden
+übernommen. Nicht hier prüfbar: zwei echte Kameras gleichzeitig. Manche USB-Kameras teilen sich einen
+Anschluss und schaffen zusammen nicht die volle Bildrate; dann steht ein Hinweis in `diagnose.txt`.
 
 **0.9.0, AppImage.** Geprüft in Systemabbildern ohne Bildschirm: Debian 13, Ubuntu 26.04, Fedora 43, Rocky Linux 10
 und Arch, jeweils ohne ein einziges Zusatzpaket (dann kommen alle Reserve-Bibliotheken zum Einsatz). Dort liefen

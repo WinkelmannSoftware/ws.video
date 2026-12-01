@@ -14,14 +14,14 @@ Export bis 4K (H.264, HEVC, AV1, auch auf der Grafikkarte).
 ## Installieren
 
 **AppImage** (Ubuntu ab 24.04, Linux Mint 22, Debian 13, Fedora ab 43, Rocky Linux 10, Arch):
-`WS.Video-0.9.0-x86_64.AppImage` aus den [Releases](../../releases/latest) laden, ausführbar machen, starten.
+`WS.Video-0.9.1-x86_64.AppImage` aus den [Releases](../../releases/latest) laden, ausführbar machen, starten.
 
 ```bash
-chmod +x WS.Video-0.9.0-x86_64.AppImage
-./WS.Video-0.9.0-x86_64.AppImage
+chmod +x WS.Video-0.9.1-x86_64.AppImage
+./WS.Video-0.9.1-x86_64.AppImage
 ```
 
-**Arch / Omarchy** klassisch: `ws-video-0.9.0.tar.gz` entpacken und `./install.sh` ausführen. Aus diesem
+**Arch / Omarchy** klassisch: `ws-video-0.9.1.tar.gz` entpacken und `./install.sh` ausführen. Aus diesem
 Repository heraus baut `./install.sh` das Programm aus dem Quelltext (Rust, braucht `cargo`).
 Das AppImage baut `quelltext/paket/appimage/bauen.py`.
 

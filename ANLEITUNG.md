@@ -1,6 +1,6 @@
 # WS.Video installieren
 
-Von der Datei bis zur ersten Aufnahme, Version 0.9.0. Dauert etwa fünf Minuten.
+Von der Datei bis zur ersten Aufnahme, Version 0.9.1. Dauert etwa fünf Minuten.
 
 1. [Welcher Weg passt?](#1-welcher-weg-passt)
 2. [AppImage](#2-appimage-ubuntu-mint-debian-fedora-rocky)
@@ -23,7 +23,7 @@ Welches System du hast, zeigt `grep PRETTY_NAME /etc/os-release`. WS.Video brauc
 
 Ein AppImage ist eine einzige Datei, die alles mitbringt. Es wird nichts ins System installiert, und du brauchst kein Administratorpasswort.
 
-**Schritt 1: Herunterladen.** Auf der [Release-Seite](../../releases/latest) die Datei `WS.Video-0.9.0-x86_64.AppImage` laden (etwa 105 MB). Tipp: Leg sie an einen festen Platz, zum Beispiel `~/Programme`, denn der Eintrag im Startmenü zeigt später genau dorthin.
+**Schritt 1: Herunterladen.** Auf der [Release-Seite](../../releases/latest) die Datei `WS.Video-0.9.1-x86_64.AppImage` laden (etwa 105 MB). Tipp: Leg sie an einen festen Platz, zum Beispiel `~/Programme`, denn der Eintrag im Startmenü zeigt später genau dorthin.
 
 **Schritt 2: Ausführbar machen.**
 
@@ -32,16 +32,16 @@ Ein AppImage ist eine einzige Datei, die alles mitbringt. Es wird nichts ins Sys
 - **KDE (Dolphin):** Rechtsklick, „Eigenschaften“, Reiter „Berechtigungen“, Haken bei „Ausführbar“.
 - **Terminal:**
   ```bash
-  chmod +x ~/Downloads/WS.Video-0.9.0-x86_64.AppImage
+  chmod +x ~/Downloads/WS.Video-0.9.1-x86_64.AppImage
   ```
 
-**Schritt 3: Starten.** Doppelklick auf die Datei, oder im Terminal `~/Downloads/WS.Video-0.9.0-x86_64.AppImage`.
+**Schritt 3: Starten.** Doppelklick auf die Datei, oder im Terminal `~/Downloads/WS.Video-0.9.1-x86_64.AppImage`.
 
 Beim ersten Start fragt WS.Video, ob es sich ins **Startmenü** eintragen soll. Sag ja: Dann steht WS.Video bei deinen Programmen, Projekte öffnen sich per Doppelklick, und im Terminal gibt es den Befehl `ws-video`. Nachholen oder entfernen:
 
 ```bash
-~/Downloads/WS.Video-0.9.0-x86_64.AppImage --startmenue
-~/Downloads/WS.Video-0.9.0-x86_64.AppImage --startmenue-entfernen
+~/Downloads/WS.Video-0.9.1-x86_64.AppImage --startmenue
+~/Downloads/WS.Video-0.9.1-x86_64.AppImage --startmenue-entfernen
 ```
 
 **Was auf deinem System schon geht:**
@@ -56,12 +56,12 @@ Unter GNOME und KDE fragt das System bei der Aufnahme, welchen Bildschirm oder w
 
 ## 3. Arch und Omarchy mit Hyprland
 
-Hier läuft WS.Video mit allen Funktionen. `ws-video-0.9.0.tar.gz` von der [Release-Seite](../../releases/latest) laden, dann:
+Hier läuft WS.Video mit allen Funktionen. `ws-video-0.9.1.tar.gz` von der [Release-Seite](../../releases/latest) laden, dann:
 
 ```bash
 cd ~/Downloads
-tar xzf ws-video-0.9.0.tar.gz
-cd ws-video-0.9.0
+tar xzf ws-video-0.9.1.tar.gz
+cd ws-video-0.9.1
 ./install.sh
 ```
 
@@ -104,7 +104,7 @@ Projekte, Aufnahmen und Einstellungen bleiben in beiden Fällen erhalten.
 **Das AppImage startet per Doppelklick nicht.** Meist fehlt `fusermount`. Im Terminal starten, so siehst du auch die Meldung:
 
 ```bash
-~/Downloads/WS.Video-0.9.0-x86_64.AppImage --appimage-extract-and-run
+~/Downloads/WS.Video-0.9.1-x86_64.AppImage --appimage-extract-and-run
 ```
 
 Oder FUSE nachinstallieren: Ubuntu, Mint, Debian `sudo apt install fuse3` · Fedora, Rocky `sudo dnf install fuse3` · Arch `sudo pacman -S fuse3`.
@@ -118,7 +118,7 @@ Oder FUSE nachinstallieren: Ubuntu, Mint, Debian `sudo apt install fuse3` · Fed
 ```bash
 ws-video --fehlerbericht
 # ohne Startmenü-Eintrag:
-~/Downloads/WS.Video-0.9.0-x86_64.AppImage --fehlerbericht
+~/Downloads/WS.Video-0.9.1-x86_64.AppImage --fehlerbericht
 ```
 
 Die Datei `ws-video-fehlerbericht.txt` landet in deinem Ordner Downloads. Sie enthält Version, Angaben zu System und Hardware, die Aufnahme-Umgebung und die Programmprotokolle. Benutzer- und Rechnername werden ersetzt, Inhalte deiner Aufnahmen sind nicht enthalten, verschickt wird nichts automatisch. Nach einem Absturz bietet WS.Video den Bericht beim nächsten Start selbst an. Häng die Datei an ein [Issue](../../issues) an und beschreib kurz, was du gerade gemacht hast.
@@ -128,8 +128,8 @@ Die Datei `ws-video-fehlerbericht.txt` landet in deinem Ordner Downloads. Sie en
 **AppImage:**
 
 ```bash
-~/Downloads/WS.Video-0.9.0-x86_64.AppImage --startmenue-entfernen
-rm ~/Downloads/WS.Video-0.9.0-x86_64.AppImage
+~/Downloads/WS.Video-0.9.1-x86_64.AppImage --startmenue-entfernen
+rm ~/Downloads/WS.Video-0.9.1-x86_64.AppImage
 ```
 
 **Arch und Omarchy** (im entpackten Ordner):

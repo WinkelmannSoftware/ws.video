@@ -205,11 +205,15 @@ impl App {
 
     pub fn recording_finished(self: &Rc<Self>, r: RecResult) {
         let fps = self.settings.borrow().rec_fps.max(30);
-        if r.screen.is_none() && r.camera.is_none() && r.mic.is_none() && r.system.is_none() {
+        if r.screen.is_none() && r.camera.is_none() && r.camera2.is_none() && r.mic.is_none() && r.system.is_none() {
             super::message(&self.window, "Die Aufnahme enthält keine Daten", &r.notes.join("\n"));
             return;
         }
-        let cam_bg = { let s = self.settings.borrow(); (crate::model::BgMode::from_index(s.cam_bg_mode), s.cam_bg_image.clone()) };
+        let cam_bg = {
+            let s = self.settings.borrow();
+            let bg = |n: usize| { let (m, img) = s.cam_bg(n); (crate::model::BgMode::from_index(m), img) };
+            [bg(1), bg(2)]
+        };
         let mut project = crate::ops::project_from_recording(&r, fps, cam_bg);
         // Das Hintergrundbild der Kamera gehört mit in den Ordner der Aufnahme.
         let media_dir = r.dir.join(crate::model::MEDIA_DIR);

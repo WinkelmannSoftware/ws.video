@@ -84,13 +84,14 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if args.len() >= 2 && args[1] == "--test-record" {
-        // Testaufnahme ohne Oberfläche: WS_FAKE=1 ws-video --test-record [Sekunden] [Bilder/s] [kamera] [pause] [soft] [breite=… höhe=…] [größe=auto|original|1440|1080]
+        // Testaufnahme ohne Oberfläche: WS_FAKE=1 ws-video --test-record [Sekunden] [Bilder/s] [kamera] [kamera2] [pause] [soft] [breite=… höhe=…] [größe=auto|original|1440|1080]
         let secs: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4.0);
         let fps: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(30);
         let has = |w: &str| args.iter().skip(2).any(|a| a == w);
         let num = |k: &str, d: i32| args.iter().find_map(|a| a.strip_prefix(k).and_then(|v| v.parse().ok())).unwrap_or(d);
         let opts = recorder::session::RecOptions {
-            screen: true, cursor_data: true, camera: if has("kamera") { Some("/dev/video0".into()) } else { None }, mic: Some(String::new()),
+            screen: true, cursor_data: true, camera: if has("kamera") { Some("/dev/video0".into()) } else { None },
+            camera2: if has("kamera2") { Some("/dev/video1".into()) } else { None }, mic: Some(String::new()),
             system: if has("systemton") { Some("@DEFAULT_MONITOR@".into()) } else { None }, fps, hardware: !has("soft"),
             size: recorder::session::RecSize::from_setting(args.iter().find_map(|a| a.strip_prefix("größe=")).unwrap_or("original")),
         };
@@ -114,7 +115,7 @@ fn main() -> anyhow::Result<()> {
         let r = rec.stop();
         println!("Abschluss nach Stopp: {:.2} s", t1.elapsed().as_secs_f64());
         println!("{r:#?}");
-        let project = ops::project_from_recording(&r, fps.max(30), (model::BgMode::Off, String::new()));
+        let project = ops::project_from_recording(&r, fps.max(30), [(model::BgMode::Off, String::new()), (model::BgMode::Off, String::new())]);
         let name = r.dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Aufnahme".into());
         let path = r.dir.join(format!("{name}.{}", model::FILE_EXT));
         project.save(&path)?;

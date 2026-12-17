@@ -37,8 +37,8 @@ Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-e
 
 ## 4. Angepasster Plan
 
-### Grundsatz
-Ein wsrec-Paket wird beim Öffnen auf das vorhandene `Project` abgebildet. Es gibt kein zweites Projektformat. Die Originaldateien des Pakets werden nie verändert.
+### Grundsatz (Andre, 17.12.)
+Das vorhandene WS.Video wird erweitert, es entsteht kein zweites Programm und kein zweites Projektformat. Ein wsrec-Paket wird beim Öffnen auf das vorhandene `Project` abgebildet. Danach ist es ein ganz normales WS.Video-Projekt: Die Aufnahme lässt sich mit den vorhandenen Werkzeugen schneiden (Teilen, Bereich herausschneiden mit Lückenschluss, Trimmen, Übergänge, Ton verbessern, Export), und das Whiteboard aus WS Remote liegt als eigene Spur darüber und lässt sich korrigieren. Die Originaldateien des Pakets werden nie verändert.
 
 ### V1 – wsrec öffnen, Video und Whiteboard anzeigen (fällig 20.12.)
 1. `wsrec.rs` (neu): `manifest.json`, `events.jsonl`, `whiteboard.v1.jsonl` lesen (serde), Formatversion prüfen, verständliche Fehlermeldung bei unbekannter Version oder fehlender Datei.
@@ -62,8 +62,9 @@ Schätzung: 1 Tag, mit Freihand 1,5 Tage.
 
 Schätzung: 1 Tag.
 
-### V3/V4 (Januar 2027, unverändert)
-Schnitt mit Whiteboard-Ebene, Export mit eingebrannten Markierungen. Der Export kann bereits heute alles, was V1 als Clips anlegt; V4 ist daher vor allem Zeitumrechnung beim Schnitt und das Mitführen der Version.
+### Schnitt und Export: ab V1 nutzbar, V3/V4 runden ab (Januar 2027)
+Weil das Paket ein normales Projekt wird, gehen Schneiden und Export schon ab V1: Das vorhandene Herausschneiden mit Lückenschluss verschiebt alle Spuren gemeinsam, also bleiben die Whiteboard-Markierungen an ihrer Stelle im Bild. Der Export brennt die Markierungen schon heute ein, weil sie Clips sind.
+V3/V4 bleiben für das, was darüber hinausgeht: Markierungen, die über eine Schnittstelle reichen, sauber kürzen; nach dem Schnitt die neue Whiteboard-Version mit umgerechneter Zeit nach `edits/` schreiben; Export-Vorlage für Schulungsvideos.
 
 ## 5. Offene Fragen an Andre
 

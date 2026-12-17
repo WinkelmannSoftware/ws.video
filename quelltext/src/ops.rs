@@ -293,6 +293,22 @@ pub fn add_annotation(p: &mut Project, kind: Kind, shape: Shape, t: f64) -> u64 
     id
 }
 
+/// SOP-Symbol (Bild aus `file`) am Zeitpunkt `t` einfügen, Mitte der Arbeitsfläche, oberste freie Spur.
+pub fn add_symbol(p: &mut Project, id: &str, file: &str, t: f64) -> u64 {
+    let cid = add_annotation(p, Kind::Shape, Shape::Rect, t);
+    let d = (p.height as f64 * 0.09).round();
+    let (cw, ch) = (p.width as f64, p.height as f64);
+    if let Some(c) = p.clip_mut(cid) {
+        *c = Clip {
+            id: c.id, track: c.track, start: c.start, duration: c.duration, kind: Kind::Image,
+            name: format!("Symbol: {}", crate::sop::label(id).unwrap_or(id)), path: file.to_string(),
+            has_video: true, src_w: crate::sop::SIZE, src_h: crate::sop::SIZE,
+            x: ((cw - d) / 2.0).round(), y: ((ch - d) / 2.0).round(), w: d, h: d, wb_icon: id.to_string(), ..Default::default()
+        };
+    }
+    cid
+}
+
 pub fn duplicate_clip(p: &mut Project, id: u64) -> Option<u64> {
     let mut c = p.clip(id)?.clone();
     c.id = p.new_id();

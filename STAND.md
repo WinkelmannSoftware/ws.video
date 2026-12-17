@@ -4,6 +4,14 @@
 
 Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-ex9s3g`, PR #1, identisch mit `ws-video/aktuell/ws-video-0.9.1.tar.gz`) · am Code wurde nichts geändert.
 
+## 0. Fortschritt (17.12., nach Andres Freigabe „mach einfach weiter“)
+
+- **V1 und V2 umgesetzt** (WS.Video 0.10.0, Pull Request auf GitHub): Paket öffnen (Kommandozeile, Dialog über `manifest.json`, Startseite), Video mit Pausen-Umrechnung, Klicks als Zeigerspur, Whiteboard als Spuren mit Pfeil, Form, Text, Freihand (neue Clip-Art), Schritt-Marke und SOP-Symbol; Knopf „Whiteboard-Version“ schreibt `edits/whiteboard.vN.jsonl` mit SHA-256 und Vorgänger. `ws-video --render paket/` gibt ein Paket direkt als Video aus.
+- **SOP-Symbole** aus Andres Paket (21 Symbole, gleiche IDs wie WS Remote) eingebaut: im Editor unter Anmerkungen → SOP-Symbole, im Whiteboard als `"type":"icon"`.
+- **Schnitt** geht damit sofort mit den vorhandenen Werkzeugen; beim Speichern einer Version wird die Zeit über den Bildschirm-Clip zurückgerechnet.
+- **Annahmen zum Format** stehen im Repo unter `docs/wsrec-annahmen.md`, solange AUFZEICHNUNGSFORMAT.md fehlt. Offene Frage 5 (Unterordner `ws-video/` im Paket) ist so entschieden; die Versionen stehen in `edits/manifest.json`, das Haupt-Manifest bleibt unberührt.
+- Noch offen in 0.10.0: Griffe an Pfeil-Enden, Freihand neu zeichnen im Editor (kommt mit dem Zeichenfenster aus Paket W), Anzeige der Marker aus `events.jsonl`.
+
 ## 1. Was vorhanden ist
 
 | Bereich | Stand | Dateien |

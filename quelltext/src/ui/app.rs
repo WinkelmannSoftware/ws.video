@@ -144,6 +144,20 @@ impl App {
     }
 
     pub fn open_project(self: &Rc<Self>, path: &Path) {
+        // Aufnahme-Paket aus WS Remote (wsrec): wird ein normales Projekt im Unterordner ws-video/ des Pakets
+        if let Some(pkg) = crate::wsrec::package_dir(path) {
+            match crate::wsrec::open_package(&pkg) {
+                Ok((p, pf)) => {
+                    let v = p.wsrec.as_ref().map(|l| l.version).unwrap_or(1);
+                    self.open_editor(p, pf);
+                    if let Some(ed) = self.editor.borrow().clone() {
+                        ed.show_note(&format!("Aufnahme aus WS Remote geöffnet, Whiteboard-Version {v}. Schneiden und Korrigieren ändert die Aufnahme nicht. „Whiteboard-Version“ speichert die Markierungen als neue Version im Paket."));
+                    }
+                }
+                Err(e) => super::message(&self.window, "Die Aufnahme konnte nicht geöffnet werden", &format!("{}\n{e}", pkg.display())),
+            }
+            return;
+        }
         // Auch der Projektordner selbst lässt sich öffnen.
         let found;
         let path = if path.is_dir() {
@@ -160,8 +174,10 @@ impl App {
 
     pub fn open_project_dialog(self: &Rc<Self>) {
         let f = gtk::FileFilter::new();
-        f.set_name(Some("WS.Video-Projekte"));
+        f.set_name(Some("WS.Video-Projekte und Aufnahmen aus WS Remote"));
         f.add_suffix(crate::model::FILE_EXT);
+        // wsrec-Paket: dessen manifest.json wählen
+        f.add_pattern(crate::wsrec::MANIFEST);
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&f);
         let d = gtk::FileDialog::builder().title("Projekt öffnen").filters(&filters).initial_folder(&gio::File::for_path(crate::settings::videos_dir())).build();

@@ -873,7 +873,7 @@ impl Props {
                 vis(&self.s_anim, visual && c.kind != Kind::Blur);
                 vis(&self.s_audio, c.carries_audio());
                 vis(&self.s_text, c.kind == Kind::Text);
-                vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow));
+                vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow | Kind::Stroke));
                 vis(&self.s_arrow, c.kind == Kind::Arrow);
                 vis(&self.s_blur, c.kind == Kind::Blur);
                 vis(&self.s_look, visual && c.kind != Kind::Blur);

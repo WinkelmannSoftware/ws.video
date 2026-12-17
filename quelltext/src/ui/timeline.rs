@@ -113,7 +113,7 @@ fn kind_color(k: Kind) -> (f64, f64, f64) {
         Kind::Video => (0.20, 0.42, 0.72),
         Kind::Audio => (0.17, 0.55, 0.42),
         Kind::Image => (0.50, 0.36, 0.74),
-        Kind::Text | Kind::Shape | Kind::Arrow => (0.76, 0.47, 0.18),
+        Kind::Text | Kind::Shape | Kind::Arrow | Kind::Stroke => (0.76, 0.47, 0.18),
         Kind::Blur => (0.42, 0.45, 0.52),
     }
 }

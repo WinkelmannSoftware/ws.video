@@ -111,6 +111,9 @@ impl Editor {
         zoom.set_tooltip_text(Some("Größe der Vorschau (Strg+Mausrad)"));
         let b_export = super::icon_button("export", "Exportieren", "Fertiges Video speichern");
         b_export.add_css_class("ws-primary");
+        // nur bei Aufnahmen aus WS Remote (wsrec): Whiteboard als neue Version ins Paket schreiben
+        let b_wb = super::icon_button("save", "Whiteboard-Version", "Whiteboard als neue Version im Aufnahme-Paket speichern (unter edits/). Das Original bleibt unverändert.");
+        b_wb.set_visible(project.wsrec.is_some());
         bar.append(&b_home);
         bar.append(&b_rec);
         bar.append(&b_import);
@@ -128,6 +131,7 @@ impl Editor {
         let sp = hbox(0);
         sp.set_hexpand(true);
         bar.append(&sp);
+        bar.append(&b_wb);
         bar.append(&b_export);
         root.append(&bar);
 
@@ -192,6 +196,34 @@ impl Editor {
             ann_page.append(&b);
             ann_btns.push((b, kind, shape, icon));
         }
+        // SOP-Symbole (gleiche Symbole wie in WS Remote): Stempel für Schulungsvideos und das Whiteboard
+        let sym_title = label("SOP-Symbole", "ws-h");
+        sym_title.set_halign(gtk::Align::Start);
+        sym_title.set_margin_top(10);
+        ann_page.append(&sym_title);
+        let sym_grid = gtk::FlowBox::new();
+        sym_grid.set_selection_mode(gtk::SelectionMode::None);
+        sym_grid.set_max_children_per_line(6);
+        sym_grid.set_min_children_per_line(4);
+        sym_grid.set_column_spacing(4);
+        sym_grid.set_row_spacing(4);
+        let mut sym_btns: Vec<(gtk::Button, &'static str)> = Vec::new();
+        for (id, name, data) in crate::sop::SYMBOLS {
+            let b = gtk::Button::new();
+            b.add_css_class("ws-flat");
+            b.set_tooltip_text(Some(&format!("{name}: am Abspielkopf einfügen")));
+            if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(data)) {
+                let pic = gtk::Picture::for_paintable(&tex);
+                pic.set_size_request(32, 32);
+                pic.set_can_shrink(true);
+                b.set_child(Some(&pic));
+            } else {
+                b.set_label(name);
+            }
+            sym_grid.insert(&b, -1);
+            sym_btns.push((b, id));
+        }
+        ann_page.append(&sym_grid);
         lstack.add_titled(&ann_page, Some("ann"), "Anmerkungen");
 
         // Weitere Kategorien: Schaltflächen, die auf den ausgewählten Clip wirken
@@ -588,6 +620,7 @@ impl Editor {
         on!(b_undo, e => e.undo());
         on!(b_redo, e => e.redo());
         on!(b_export, e => export::open(&e));
+        on!(b_wb, e => e.save_whiteboard_version());
         on!(note_close, e => e.note_rev.set_reveal_child(false));
         on!(ed.play_btn, e => e.toggle_play());
         on!(b_start, e => e.seek(0.0));
@@ -626,6 +659,10 @@ impl Editor {
                     e.canvas.queue_draw();
                 }
             });
+        }
+        for (b, id) in sym_btns {
+            let weak = Rc::downgrade(&ed);
+            b.connect_clicked(move |_| { if let Some(e) = weak.upgrade() { e.add_symbol(id); } });
         }
         for (b, kind, shape, icon) in ann_btns {
             let weak = Rc::downgrade(&ed);
@@ -825,6 +862,21 @@ impl Editor {
             eprintln!("ws-video: Speichern fehlgeschlagen: {e}");
         } else {
             st.dirty = false;
+        }
+    }
+
+    /// Whiteboard des Projekts als neue Version in das wsrec-Paket schreiben (edits/whiteboard.vN.jsonl).
+    pub fn save_whiteboard_version(&self) {
+        let res = { let mut st = self.st.borrow_mut(); crate::wsrec::save_version(&mut st.project) };
+        match res {
+            Ok((v, f)) => {
+                self.save();
+                self.refresh_props();
+                self.show_note(&format!("Whiteboard als Version {v} gespeichert: {}. Die ursprüngliche Aufnahme bleibt unverändert.", f.display()));
+            }
+            Err(e) => {
+                if let Some(w) = self.window() { super::message(&w, "Die Whiteboard-Version konnte nicht gespeichert werden", &e.to_string()); }
+            }
         }
     }
 
@@ -1329,6 +1381,19 @@ impl Editor {
         self.select(Some(new_id), false);
         self.set_tool(Tool::Select);
         if self.st.borrow().project.duration() > 0.0 { let ph = self.st.borrow().playhead; self.seek(ph); }
+    }
+
+    /// SOP-Symbol am Abspielkopf einfügen. Das Bild kommt in den Projektordner (symbole/), damit das Projekt vollständig bleibt.
+    pub fn add_symbol(&self, id: &str) {
+        let Some(f) = crate::sop::file_in(&self.project_dir().join("symbole"), id).or_else(|| crate::sop::cache_file(id)) else { return };
+        let file = f.to_string_lossy().to_string();
+        let t = self.st.borrow().playhead;
+        let mut new_id = 0;
+        self.edit(|p| { new_id = ops::add_symbol(p, id, &file, t); });
+        self.select(Some(new_id), false);
+        self.set_tool(Tool::Select);
+        let ph = self.st.borrow().playhead;
+        self.seek(ph);
     }
 
     /// Dateien importieren; mit `place` kommen sie zusätzlich am Abspielkopf auf die Zeitleiste.

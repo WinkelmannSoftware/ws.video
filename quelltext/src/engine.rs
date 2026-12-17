@@ -651,7 +651,7 @@ impl Builder {
             }
             Kind::Audio => (path_uri(&c.path), Geo::Media, ges::TrackType::AUDIO, c.inpoint),
             Kind::Image => (path_uri(&c.path), Geo::Media, ges::TrackType::VIDEO, 0.0),
-            Kind::Text | Kind::Shape | Kind::Arrow => {
+            Kind::Text | Kind::Shape | Kind::Arrow | Kind::Stroke => {
                 let r = annot::render(c)?;
                 image = Some(r.path);
                 ("bild".to_string(), Geo::Padded(r.pad), ges::TrackType::VIDEO, 0.0)

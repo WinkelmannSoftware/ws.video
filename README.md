@@ -27,6 +27,10 @@ Das AppImage baut `quelltext/paket/appimage/bauen.py`.
 
 Schritt für Schritt für jedes System: [ANLEITUNG.md](ANLEITUNG.md). Alle Funktionen und Änderungen: [LIESMICH.md](LIESMICH.md).
 
+## Aufnahmen aus WS Remote (wsrec)
+
+Ab 0.10.0 öffnet WS.Video Schulungsaufnahmen aus WS Remote: den Paket-Ordner bzw. dessen `manifest.json` öffnen oder `ws-video pfad/zum/paket` aufrufen. Das Video, die Klicks und das Whiteboard (Pfeile, Rahmen, Text, Freihand, SOP-Symbole) liegen dann als normale Spuren im Projekt und lassen sich schneiden und korrigieren. „Whiteboard-Version“ speichert die Markierungen als neue Version unter `edits/`; die Aufnahme selbst bleibt unverändert. Format und Annahmen: [docs/wsrec-annahmen.md](docs/wsrec-annahmen.md).
+
 ## Aufbau
 
 | Ordner | Inhalt |

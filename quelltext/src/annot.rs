@@ -198,8 +198,8 @@ pub fn fit_text_height(c: &mut Clip) -> bool {
 pub fn render(c: &Clip) -> Option<Rendered> {
     let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 };
     let key = format!(
-        "v5|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}",
-        c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed)
+        "v6|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
+        c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
     );
     let path = cache_dir().join(format!("a{:016x}.png", hash_str(&key)));
     let rendered = Rendered { path: path.to_string_lossy().to_string(), pad };
@@ -229,6 +229,28 @@ pub fn render(c: &Clip) -> Option<Rendered> {
                 } else {
                     cr.new_path();
                 }
+            }
+            Kind::Stroke => {
+                let path = |k: &cairo::Context, dy: f64| {
+                    k.new_path();
+                    for (i, p) in c.points.iter().enumerate() {
+                        let (x, y) = (pad + p[0] * c.w, pad + dy + p[1] * c.h);
+                        if i == 0 { k.move_to(x, y); } else { k.line_to(x, y); }
+                    }
+                    if c.points.len() == 1 { k.rel_line_to(0.1, 0.0); }
+                    k.set_line_width(c.stroke_w.max(1.0));
+                    k.set_line_cap(cairo::LineCap::Round);
+                    k.set_line_join(cairo::LineJoin::Round);
+                };
+                if c.shadow {
+                    if let Some(s) = shadow_surface(sw, sh, 6, 0.55, &|k| { path(k, 5.0); let _ = k.stroke(); }) {
+                        let _ = cr.set_source_surface(&s, 0.0, 0.0);
+                        let _ = cr.paint();
+                    }
+                }
+                cr.set_source_rgba(stroke.0, stroke.1, stroke.2, stroke.3);
+                path(&cr, 0.0);
+                let _ = cr.stroke();
             }
             Kind::Arrow => {
                 if c.shadow {

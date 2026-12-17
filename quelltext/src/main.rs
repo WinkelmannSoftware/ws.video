@@ -12,7 +12,9 @@ mod ops;
 mod recorder;
 mod selbst;
 mod settings;
+mod sop;
 mod ui;
+mod wsrec;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -27,7 +29,11 @@ fn main() -> anyhow::Result<()> {
     engine::init()?;
     if args.len() >= 4 && args[1] == "--render" {
         // ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]
-        let p = model::Project::load(std::path::Path::new(&args[2]))?;
+        // auch ein wsrec-Paket (Aufnahme aus WS Remote) lässt sich direkt ausgeben
+        let p = match wsrec::package_dir(std::path::Path::new(&args[2])) {
+            Some(d) => wsrec::open_package(&d)?.0,
+            None => model::Project::load(std::path::Path::new(&args[2]))?,
+        };
         let height = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(p.height);
         let codec = match args.get(5).map(|s| s.as_str()) { Some("hevc") => engine::Codec::Hevc, Some("av1") => engine::Codec::Av1, _ => engine::Codec::H264 };
         let hardware = args.get(6).map(|s| s != "soft").unwrap_or(true);
@@ -304,7 +310,7 @@ fn main() -> anyhow::Result<()> {
                 other if !other.starts_with("--") => {
                     let mut p = std::path::PathBuf::from(other);
                     if p.is_relative() { if let Some(c) = &cwd { p = c.join(p); } }
-                    if p.extension().map(|e| e == model::FILE_EXT).unwrap_or(false) || (p.is_dir() && ui::project_file_in(&p).is_some()) { app.open_project(&p); } else if p.exists() { media.push(p.to_string_lossy().to_string()); }
+                    if p.extension().map(|e| e == model::FILE_EXT).unwrap_or(false) || (p.is_dir() && ui::project_file_in(&p).is_some()) || wsrec::package_dir(&p).is_some() { app.open_project(&p); } else if p.exists() { media.push(p.to_string_lossy().to_string()); }
                 }
                 _ => {}
             }

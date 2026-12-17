@@ -281,9 +281,11 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
     // Bilder, Videos, Farbmuster, Symbole von Link und Datei: (x, y, w, h, Art)
     let mut extras: Vec<(f64, f64, f64, f64, Extra)> = Vec::new();
     let mut cy = pad;
-    let dark = (0.05, 0.11, 0.16);
-    let dim = (0.27, 0.33, 0.38);
-    let link_col = (0.09, 0.42, 0.9);
+    // Farben aus dem Winkelmann.Software-Design: dunkles Blaugrün, helle Schrift, Grün als Akzent
+    let dark = (0.961, 0.973, 0.98);
+    let dim = (0.70, 0.76, 0.79);
+    let green = (0.0, 0.902, 0.463);
+    let link_col = (0.0, 0.72, 1.0);
     // Chips: Uhrzeit und Kennzeichnungen
     let mut chips: Vec<(f64, f64, gtk::pango::Layout, bool)> = Vec::new();
     let mut cx = 0.0;
@@ -307,7 +309,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                 first_section = false;
                 let l = layout(t, base * 1.05, true, inner);
                 let h = l.pixel_size().1 as f64;
-                ops.push((pad, cy, l, dark, None));
+                ops.push((pad, cy, l, green, None));
                 cy += h + base * 0.45;
             }
             CardLine::Task(done, t) => {
@@ -371,8 +373,11 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
     cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
     let _ = cr.fill();
     crate::ui::rounded_rect(cr, x, y, w, total, base * 0.6);
-    cr.set_source_rgb(1.0, 1.0, 1.0);
-    let _ = cr.fill();
+    cr.set_source_rgba(0.024, 0.082, 0.114, 0.97);
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(1.0, 1.0, 1.0, 0.12);
+    cr.set_line_width((base * 0.06).max(1.0));
+    let _ = cr.stroke();
     // farbiger Streifen oben
     let _ = cr.save();
     crate::ui::rounded_rect(cr, x, y, w, total, base * 0.6);
@@ -383,9 +388,9 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
     let _ = cr.restore();
     for (chx, tw, l, tag) in &chips {
         crate::ui::rounded_rect(cr, x + pad + chx, y + pad, tw + base * 0.9, chip_h, chip_h / 2.0);
-        if *tag { cr.set_source_rgb(0.92, 0.89, 1.0); } else { cr.set_source_rgb(0.93, 0.95, 0.96); }
+        if *tag { cr.set_source_rgba(0.0, 0.902, 0.463, 0.16); } else { cr.set_source_rgba(1.0, 1.0, 1.0, 0.08); }
         let _ = cr.fill();
-        if *tag { cr.set_source_rgb(0.36, 0.25, 0.75); } else { cr.set_source_rgb(dark.0, dark.1, dark.2); }
+        if *tag { cr.set_source_rgb(green.0, green.1, green.2); } else { cr.set_source_rgb(dark.0, dark.1, dark.2); }
         cr.move_to(x + pad + chx + base * 0.45, y + pad + (chip_h - l.pixel_size().1 as f64) / 2.0);
         pangocairo::functions::show_layout(cr, l);
     }
@@ -405,7 +410,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                         let _ = cr.paint();
                     }
                     None => {
-                        cr.set_source_rgb(0.9, 0.92, 0.94);
+                        cr.set_source_rgb(0.10, 0.18, 0.22);
                         let _ = cr.fill();
                         let l = layout(&std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), base * 0.75, false, ew - base);
                         cr.set_source_rgb(dim.0, dim.1, dim.2);
@@ -460,7 +465,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                 cr.line_to(fx + fw, ey + fh);
                 cr.line_to(fx, ey + fh);
                 cr.close_path();
-                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.set_source_rgb(0.10, 0.18, 0.22);
                 let _ = cr.fill_preserve();
                 cr.set_source_rgb(dark.0, dark.1, dark.2);
                 cr.set_line_width((base * 0.09).max(1.0));
@@ -480,9 +485,9 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
             let (bxx, byy) = (x + pad, y + ly + (l.pixel_size().1 as f64 - bx) / 2.0);
             crate::ui::rounded_rect(cr, bxx, byy, bx, bx, bx * 0.22);
             if *done {
-                cr.set_source_rgb(0.0, 0.78, 0.42);
+                cr.set_source_rgb(green.0, green.1, green.2);
                 let _ = cr.fill();
-                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.set_source_rgb(0.016, 0.075, 0.094);
                 cr.set_line_width((bx * 0.14).max(1.5));
                 cr.set_line_cap(cairo::LineCap::Round);
                 cr.move_to(bxx + bx * 0.24, byy + bx * 0.52);
@@ -490,7 +495,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                 cr.line_to(bxx + bx * 0.78, byy + bx * 0.3);
                 let _ = cr.stroke();
             } else {
-                cr.set_source_rgb(0.55, 0.6, 0.65);
+                cr.set_source_rgb(green.0, green.1, green.2);
                 cr.set_line_width((bx * 0.09).max(1.2));
                 let _ = cr.stroke();
             }
@@ -682,7 +687,7 @@ pub fn render(c: &Clip) -> Option<Rendered> {
     let bulge = if c.wb_icon == "@verbindung" { c.stroke_w * 3.0 + (c.w * c.w + c.h * c.h).sqrt() * 0.07 } else if c.kind == Kind::Arrow { c.curve.abs() * (c.w * c.w + c.h * c.h).sqrt() / 2.0 + c.stroke_w * 2.0 } else if c.hand { c.stroke_w * 2.0 + c.w.min(c.h) * 0.06 } else { 0.0 };
     let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 } + bulge.ceil();
     let key = format!(
-        "v10|{}|{}|{}|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
+        "v11|{}|{}|{}|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
         c.wb_icon, c.wb_card, if c.wb_card { card_time(c.start) } else { String::new() }, c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
     );
     let path = cache_dir().join(format!("a{:016x}.png", hash_str(&key)));

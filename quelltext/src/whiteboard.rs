@@ -140,7 +140,7 @@ pub enum Tool { Pointer, Arrow, Rect, Ellipse, Pen, Marker, Number, Symbol, Text
 impl Tool {
     /// Werkzeug, Symbol der Leiste, Bezeichnung, Taste
     pub const ALL: [(Tool, &'static str, &'static str, &'static str); 11] = [
-        (Tool::Move, "hand", "Verschieben: Teile rasten magnetisch ein und docken an, angedockte Teile bewegen sich gemeinsam (Umschalt = einzeln abdocken)", "V"),
+        (Tool::Move, "select", "Auswählen und verschieben: Klick wählt, Umschalt+Klick mehrere, Rahmen aufziehen wählt alles darin; beim Ziehen rasten Kanten an Hilfslinien ein, Griffe ändern die Größe; eine Karte auf eine andere ziehen fügt sie als Baustein ein (Umschalt = nur ablegen); Entf, Strg+D, Strg+Z/Y, Pfeiltasten", "V"),
         (Tool::Pointer, "laser", "Zeiger (Laserpunkt, verschwindet von selbst)", "Z"),
         (Tool::Arrow, "arrow", "Pfeil", "P"),
         (Tool::Rect, "rect", "Einrahmen", "R"),
@@ -214,10 +214,6 @@ fn fs(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_o
 fn fnum(v: &Value, k: &str, d: f64) -> f64 { v.get(k).and_then(|x| x.as_f64()).unwrap_or(d) }
 fn r5(v: f64) -> f64 { (v * 100000.0).round() / 100000.0 }
 
-/// Abstand zwischen angedockten Bausteinen (Anteil der Bildhöhe)
-pub const DOCK_GAP: f64 = 0.004;
-/// Fangbereich der Magnete (Anteil der Bildgröße)
-const SNAP: f64 = 0.015;
 
 fn kind_name(k: &str) -> &'static str {
     match k { "head" => "Überschrift", "note" => "Notiz", "task" => "To-do-Liste", "img" => "Bild", "vid" => "Video", "link" => "Link", "file" => "Datei", "col" => "Farben", "con" => "Verbindung", _ => "Baustein" }
@@ -496,8 +492,19 @@ struct Board {
     show_clicks: Cell<bool>,
     /// offenes Texteingabefeld (höchstens eins)
     text_win: RefCell<Option<gtk::Window>>,
-    /// beim Verschieben: Objekte mit ihrem Zustand vor dem Ziehen
-    moving: RefCell<Vec<(String, Value)>>,
+    /// Auswahl-Werkzeug
+    sel: RefCell<Vec<String>>,
+    gesture: RefCell<Gesture>,
+    guides: RefCell<Vec<[f64; 4]>>,
+    rubber: RefCell<Option<[f64; 4]>>,
+    merge_hint: RefCell<Option<(String, f64)>>,
+    undo_stack: RefCell<Vec<Vec<(String, Value)>>>,
+    redo_stack: RefCell<Vec<Vec<(String, Value)>>>,
+    /// bei Sammeländerungen keine eigenen Rückgängig-Schritte
+    quiet: Cell<bool>,
+    grid: Cell<bool>,
+    /// Kartenfeld mit dieser Karte füllen (vom Kartenfeld gesetzt)
+    card_load: RefCell<Option<Rc<dyn Fn(String)>>>,
 }
 
 fn emit(v: &Value) {
@@ -516,20 +523,7 @@ impl Board {
     fn monitor(&self) -> String { self.opts.borrow().monitor.clone() }
 
     fn add(self: &Rc<Self>, mut st: Map<String, Value>) -> String {
-        // Text, Nummer oder Symbol in einem Kreis oder Rahmen gehören zu dessen Modul
-        let ty = st.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
-        if matches!(ty.as_str(), "text" | "marker" | "icon") && !st.contains_key("group") {
-            if let Some(p) = f2(&Value::Object(st.clone()), "pos") {
-                let host = self.objects.borrow().iter().rev()
-                    .filter(|o| matches!(fs(&o.1, "type").as_str(), "rect" | "ellipse"))
-                    .find(|o| f4(&o.1, "rect").map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false))
-                    .map(|o| (o.0.clone(), fs(&o.1, "group")));
-                if let Some((hid, g)) = host {
-                    let g = if g.is_empty() { let g = format!("m{hid}"); self.set_group(&hid, &g); g } else { g };
-                    st.insert("group".into(), json!(g));
-                }
-            }
-        }
+        if !self.quiet.get() && st.get("type").and_then(|t| t.as_str()) != Some("pointer") { self.push_undo(); }
         let id = self.new_id();
         st.insert("id".into(), json!(id));
         if !self.monitor().is_empty() { st.insert("monitor".into(), json!(self.monitor())); }
@@ -549,49 +543,6 @@ impl Board {
         }
         id
     }
-    /// Modul beim Ziehen verschieben (mit Magnet); `done` meldet das Ergebnis und
-    /// verbindet beim Andocken die Module
-    fn move_to(&self, dx: f64, dy: f64, done: bool) -> Option<()> {
-        let orig = self.moving.borrow().clone();
-        if orig.is_empty() { return None; }
-        let ids: Vec<String> = orig.iter().map(|o| o.0.clone()).collect();
-        // Umriss des ganzen Moduls (ohne Pfeile und Freihand, die rasten nicht)
-        let mut bb: Option<[f64; 4]> = None;
-        for (_, st) in &orig {
-            if matches!(fs(st, "type").as_str(), "arrow" | "line" | "pen") { continue; }
-            let Some(r) = obj_bbox(st) else { continue };
-            bb = Some(match bb { None => r, Some(q) => { let (x0, y0) = (q[0].min(r[0]), q[1].min(r[1])); let (x1, y1) = ((q[0] + q[2]).max(r[0] + r[2]), (q[1] + q[3]).max(r[1] + r[3])); [x0, y0, x1 - x0, y1 - y0] } });
-        }
-        let (ax, ay, target) = match bb {
-            Some(q) => self.snap(&ids, [q[0] + dx, q[1] + dy, q[2], q[3]]),
-            None => (0.0, 0.0, None),
-        };
-        let (tx, ty) = (dx + ax, dy + ay);
-        let mut changes = Vec::new();
-        {
-            let mut objs = self.objects.borrow_mut();
-            for (id, st) in &orig {
-                let mut v = st.clone();
-                let f = shift_obj(&mut v, tx, ty);
-                if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { o.1 = v; }
-                changes.push((id.clone(), f));
-            }
-        }
-        if !done { self.area.queue_draw(); return Some(()); }
-        for (id, f) in changes { if !f.is_empty() { self.update(&id, f); } }
-        self.moving.borrow_mut().clear();
-        // angedockt: beide Module werden eins
-        if let Some(t) = target {
-            let tg = self.objects.borrow().iter().find(|o| o.0 == t).map(|o| fs(&o.1, "group")).unwrap_or_default();
-            let tg = if tg.is_empty() { let g = format!("m{t}"); self.set_group(&t, &g); g } else { tg };
-            let old: Vec<String> = ids.iter().map(|i| self.objects.borrow().iter().find(|o| &o.0 == i).map(|o| fs(&o.1, "group")).unwrap_or_default()).filter(|g| !g.is_empty() && *g != tg).collect();
-            let all: Vec<String> = self.objects.borrow().iter().filter(|o| ids.contains(&o.0) || old.contains(&fs(&o.1, "group"))).map(|o| o.0.clone()).collect();
-            for i in all { self.set_group(&i, &tg); }
-        }
-        self.area.queue_draw();
-        Some(())
-    }
-
     /// Objekt verschieben und der Zeichenebene melden
     fn shift_and_emit(&self, id: &str, dx: f64, dy: f64) {
         let fields = {
@@ -600,12 +551,6 @@ impl Board {
             shift_obj(&mut o.1, dx, dy)
         };
         if !fields.is_empty() { self.update(id, fields); }
-    }
-    /// Modul (Gruppe) eines Objekts setzen; leer = abdocken
-    fn set_group(&self, id: &str, group: &str) {
-        let mut m = Map::new();
-        m.insert("group".into(), json!(group));
-        self.update(id, m);
     }
     /// oberstes Objekt unter dem Punkt (für Verschieben)
     fn hit(&self, p: (f64, f64)) -> Option<String> {
@@ -616,44 +561,6 @@ impl Board {
             p.0 >= r[0] - m && p.0 <= r[0] + r[2] + m && p.1 >= r[1] - m && p.1 <= r[1] + r[3] + m
         }).map(|o| o.0.clone())
     }
-    /// alle Objekte desselben Moduls
-    fn module_of(&self, id: &str) -> Vec<String> {
-        let objs = self.objects.borrow();
-        let g = objs.iter().find(|o| o.0 == id).map(|o| fs(&o.1, "group")).unwrap_or_default();
-        if g.is_empty() { return vec![id.to_string()]; }
-        objs.iter().filter(|o| fs(&o.1, "group") == g).map(|o| o.0.clone()).collect()
-    }
-    /// Magnet: Verschiebung, damit die Kanten des Moduls an Kanten anderer Objekte
-    /// einrasten; liefert die Korrektur und das Objekt, an dem angedockt wurde
-    fn snap(&self, moving: &[String], bb: [f64; 4]) -> (f64, f64, Option<String>) {
-        let objs = self.objects.borrow();
-        let (mut best_x, mut best_y): ((f64, Option<String>), (f64, Option<String>)) = ((SNAP, None), (SNAP, None));
-        let (mut ax, mut ay) = (0.0, 0.0);
-        for (oid, st) in objs.iter() {
-            if moving.contains(oid) { continue; }
-            if matches!(fs(st, "type").as_str(), "pointer" | "pen" | "arrow" | "line") { continue; }
-            let Some(r) = obj_bbox(st) else { continue };
-            // nur in der Nähe einrasten
-            let near_x = bb[0] < r[0] + r[2] + 0.1 && bb[0] + bb[2] > r[0] - 0.1;
-            let near_y = bb[1] < r[1] + r[3] + 0.1 && bb[1] + bb[3] > r[1] - 0.1;
-            if !(near_x && near_y) { continue; }
-            let gap = DOCK_GAP;
-            // waagerecht: links an links, rechts an rechts, links an rechts, rechts an links
-            for (d, dock) in [(r[0] - bb[0], false), (r[0] + r[2] - (bb[0] + bb[2]), false), (r[0] + r[2] + gap * 9.0 / 16.0 - bb[0], true), (r[0] - gap * 9.0 / 16.0 - (bb[0] + bb[2]), true)] {
-                if d.abs() < best_x.0 { best_x = (d.abs(), if dock { Some(oid.clone()) } else { best_x.1.clone() }); ax = d; }
-            }
-            // senkrecht: oben an oben, unten an unten, oben an unten (andocken), unten an oben
-            for (d, dock) in [(r[1] - bb[1], false), (r[1] + r[3] - (bb[1] + bb[3]), false), (r[1] + r[3] + gap - bb[1], true), (r[1] - gap - (bb[1] + bb[3]), true)] {
-                if d.abs() < best_y.0 { best_y = (d.abs(), if dock { Some(oid.clone()) } else { best_y.1.clone() }); ay = d; }
-            }
-        }
-        if best_x.0 >= SNAP { ax = 0.0; }
-        if best_y.0 >= SNAP { ay = 0.0; }
-        // angedockt ist nur, wer an einer Seite anliegt und in der anderen Richtung überlappt
-        let target = best_y.1.or(best_x.1);
-        (ax, ay, target)
-    }
-
     /// Eimer: Kreis oder Rahmen unter dem Punkt mit der aktuellen Farbe füllen
     /// (nochmal = Füllung weg); `border` setzt stattdessen Umrandung und Stärke
     fn fill_at(&self, p: (f64, f64), border: bool) {
@@ -671,6 +578,7 @@ impl Board {
             }).map(|(id, st)| (id.clone(), fs(st, "fill")))
         };
         let Some((id, old)) = hit else { return };
+        self.push_undo();
         let mut m = Map::new();
         let c = self.color();
         if border {
@@ -697,6 +605,8 @@ impl Board {
         self.area.queue_draw();
     }
     fn remove(&self, id: &str) {
+        if !self.quiet.get() && self.objects.borrow().iter().any(|o| o.0 == id && fs(&o.1, "type") != "pointer") { self.push_undo(); }
+        self.sel.borrow_mut().retain(|x| x != id);
         let mut objs = self.objects.borrow_mut();
         let Some(i) = objs.iter().position(|o| o.0 == id) else { return };
         objs.remove(i);
@@ -704,16 +614,9 @@ impl Board {
         emit(&json!({"op": "remove", "id": id}));
         self.area.queue_draw();
     }
-    fn undo(&self) {
-        let last = self.objects.borrow().iter().rev().find(|o| o.1.get("type").and_then(|t| t.as_str()) != Some("pointer")).map(|o| o.0.clone());
-        if let Some(id) = last {
-            if self.objects.borrow().iter().find(|o| o.0 == id).and_then(|o| o.1.get("type").and_then(|t| t.as_str()).map(|t| t == "marker")).unwrap_or(false) {
-                self.number.set(self.number.get().saturating_sub(1).max(1));
-            }
-            self.remove(&id);
-        }
-    }
     fn clear(&self) {
+        self.push_undo();
+        self.sel.borrow_mut().clear();
         self.objects.borrow_mut().clear();
         self.number.set(1);
         let mut line = json!({"op": "clear"});
@@ -824,6 +727,14 @@ pub fn run(args: &[String]) -> i32 {
         .wb-panelbox { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 10px; }
         .wb-panelbox .wb-head { font-weight: 700; color: #f5f8fa; }
         .wb-panelbox .wb-dim { color: rgba(245,248,250,0.65); }
+        .wb-panelbox button { background: rgba(255,255,255,0.06); color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; box-shadow: none; }
+        .wb-panelbox button:hover { background: rgba(0,230,118,0.16); }
+        .wb-panelbox button.flat { background: transparent; border: none; color: #f5f8fa; min-width: 22px; padding: 0 4px; }
+        .wb-panelbox button.flat:disabled { color: rgba(245,248,250,0.18); }
+        .wb-panelbox checkbutton { color: #f5f8fa; }
+        .wb-panelbox button.wb-mode { background: rgba(255,255,255,0.06); color: #f5f8fa; border-radius: 8px; }
+        .wb-panelbox button.wb-mode:checked { background: #00e676; color: #041318; font-weight: 700; }
+        .wb-panelbox entry { background: #041318; color: #f5f8fa; border: 1px solid rgba(0,230,118,0.45); border-radius: 8px; }
         .wb-panelbox .wb-primary { background: #00c853; color: #041318; font-weight: 700; }
         window.wb-panel { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
         .wb-panel .wb-head { font-weight: 700; color: #f5f8fa; }
@@ -915,7 +826,7 @@ pub fn run(args: &[String]) -> i32 {
     col.append(&sep());
     let card_btn = gtk::ToggleButton::new();
     card_btn.set_child(Some(&crate::ui::icons::widget("card", 18)));
-    card_btn.set_tooltip_text(Some("Projektkarte (Überschrift, Notiz, Aufgaben)"));
+    card_btn.set_tooltip_text(Some("Projektkarte: Überschrift, Notiz, To-do, Bild, Link … einzeln hinzufügen"));
     col.append(&card_btn);
     let undo_btn = gtk::Button::new();
     undo_btn.set_child(Some(&crate::ui::icons::widget("undo", 18)));
@@ -955,7 +866,16 @@ pub fn run(args: &[String]) -> i32 {
         clicks: RefCell::new(Vec::new()),
         show_clicks: Cell::new(true),
         text_win: RefCell::new(None),
-        moving: RefCell::new(Vec::new()),
+        sel: RefCell::new(Vec::new()),
+        gesture: RefCell::new(Gesture::None),
+        guides: RefCell::new(Vec::new()),
+        rubber: RefCell::new(None),
+        merge_hint: RefCell::new(None),
+        undo_stack: RefCell::new(Vec::new()),
+        redo_stack: RefCell::new(Vec::new()),
+        quiet: Cell::new(false),
+        grid: Cell::new(true),
+        card_load: RefCell::new(None),
     });
     for (t, b) in &tool_btns { if *t == Tool::Arrow { b.set_active(true); } }
     let set_width_label = {
@@ -1080,24 +1000,26 @@ pub fn run(args: &[String]) -> i32 {
         sym_pop.set_child(Some(&flow));
         sym_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
     }
-    // Projektkarte aus Bausteinen: jeder Baustein (Überschrift, Notiz, To-do-Liste,
-    // Bild …) ist eine eigene Karte. Neue Bausteine docken unter dem aktuellen an und
-    // gehören zum selben Modul (Feld "group"), das sich als Ganzes verschieben lässt.
+    // Projektkarte (wie im Visionboard): eine Karte, in die Elemente einzeln
+    // hinzugefügt werden – Überschrift, Notiz, To-do, Bild, Link … in beliebiger
+    // Reihenfolge und beliebig oft. Eine gewählte Karte (Auswählen-Werkzeug) wird
+    // hier bearbeitet; eine Karte lässt sich mit dem Auswählen-Werkzeug auf eine
+    // andere ziehen und wird dort an der grünen Linie eingefügt.
     let card_rev = gtk::Revealer::new();
     card_rev.set_transition_type(gtk::RevealerTransitionType::None);
     card_rev.set_valign(gtk::Align::Start);
     {
         #[derive(Default)]
-        struct CardEdit { id: Option<String>, kind: String, private: bool, lines: Vec<String> }
-        let ce = Rc::new(RefCell::new(CardEdit::default()));
+        struct CardEdit { id: Option<String>, kind: String, tags: Vec<String>, lines: Vec<String> }
+        let ce = Rc::new(RefCell::new(CardEdit { kind: "note".into(), ..Default::default() }));
         let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
         bx.add_css_class("wb-panelbox");
         bx.set_size_request(320, -1);
-        let head = gtk::Label::new(Some("Projektkarte aus Bausteinen"));
+        let head = gtk::Label::new(Some("Projektkarte"));
         head.add_css_class("wb-head");
         head.set_halign(gtk::Align::Start);
         bx.append(&head);
-        let hint = gtk::Label::new(Some("Baustein wählen, Text eingeben, Enter. Jeder neue Baustein dockt unten an. Mit „Verschieben“ (Hand) lassen sich Bausteine und Module bewegen, sie rasten magnetisch ein."));
+        let hint = gtk::Label::new(Some("Element wählen, Text eingeben, Enter. Jedes Element kommt unten in die Karte. Mit dem Auswählen-Werkzeug (V) Karten verschieben, an der Kante breiter ziehen oder auf eine andere Karte ziehen, um sie einzufügen."));
         hint.set_wrap(true);
         hint.set_xalign(0.0);
         hint.set_max_width_chars(40);
@@ -1107,81 +1029,79 @@ pub fn run(args: &[String]) -> i32 {
         grid.set_row_spacing(4);
         grid.set_column_spacing(4);
         let kinds: [(&str, &str, &str); 9] = [
-            ("head", "Überschrift", "Große Überschrift"), ("note", "Notiz", "Freier Text"), ("task", "To-do-Liste", "Aufgaben zum Abhaken"),
+            ("head", "Überschrift", "Überschrift (die erste wird zum Kartentitel)"), ("note", "Notiz", "Freier Text"), ("task", "To-do", "Aufgabe zum Abhaken"),
             ("img", "Bild", "Pfad zu einem Bild"), ("vid", "Video", "Pfad zu einem Video"), ("link", "Link", "Adresse, optional „Titel | https://…“"),
-            ("file", "Datei", "Pfad zu einer Datei"), ("col", "Farben", "Farben, z. B. #39ff14 #ff6a00"), ("con", "→ Verbindung", "Überschrift des Bausteins, zu dem eine Linie führt"),
+            ("file", "Datei", "Pfad zu einer Datei"), ("col", "Farben", "Farben, z. B. #39ff14 #ff6a00"), ("con", "→ Verbindung", "Titel der Karte, zu der eine Linie führt"),
         ];
-        let mut kind_btns = Vec::new();
+        let mut kind_btns: Vec<(String, gtk::ToggleButton)> = Vec::new();
+        let mut kfirst: Option<gtk::ToggleButton> = None;
         for (i, (k, label, tip)) in kinds.iter().enumerate() {
-            let b = gtk::Button::with_label(&format!("+ {label}"));
+            let b = gtk::ToggleButton::with_label(label);
+            b.add_css_class("wb-mode");
             b.set_tooltip_text(Some(tip));
+            if let Some(f) = &kfirst { b.set_group(Some(f)); } else { kfirst = Some(b.clone()); }
+            if *k == "note" { b.set_active(true); }
             grid.attach(&b, (i % 3) as i32, (i / 3) as i32, 1, 1);
             kind_btns.push((k.to_string(), b));
         }
         bx.append(&grid);
-        let cur = gtk::Label::new(Some("Noch kein Baustein"));
+        let e_new = gtk::Entry::new();
+        e_new.set_placeholder_text(Some("Notiz eingeben, Enter = hinzufügen"));
+        bx.append(&e_new);
+        let cur = gtk::Label::new(None);
         cur.set_xalign(0.0);
         cur.add_css_class("wb-head");
         bx.append(&cur);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         bx.append(&list);
-        let e_new = gtk::Entry::new();
-        e_new.set_placeholder_text(Some("Eintrag, Enter = hinzufügen"));
-        bx.append(&e_new);
         let cb_priv = gtk::CheckButton::with_label("Privat (nur für den Schnitt, nicht im fertigen Video)");
         bx.append(&cb_priv);
         let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let b_new = gtk::Button::with_label("Neues Modul");
-        b_new.set_tooltip_text(Some("Der nächste Baustein beginnt ein eigenes Modul an anderer Stelle"));
-        let b_hide = gtk::Button::with_label("Baustein entfernen");
+        let b_new = gtk::Button::with_label("Neue Karte");
+        b_new.set_tooltip_text(Some("Das nächste Element beginnt eine neue Karte an einer freien Stelle"));
+        let b_hide = gtk::Button::with_label("Karte löschen");
         let b_close = gtk::Button::with_label("Fertig");
         b_close.add_css_class("wb-primary");
-        b_close.set_tooltip_text(Some("Feld schließen, die Bausteine bleiben stehen (Esc)"));
+        b_close.set_tooltip_text(Some("Feld schließen, die Karte bleibt stehen (Esc)"));
         row2.append(&b_new); row2.append(&b_hide); row2.append(&b_close);
         bx.append(&row2);
         card_rev.set_child(Some(&bx));
 
-        // Baustein als Kartentext an die Zeichenebene geben; ändert sich die Höhe,
-        // rutschen die darunter angedockten Bausteine des Moduls mit
+        // Karte auf der Zeichenebene an den Inhalt des Feldes angleichen
         let publish: Rc<dyn Fn()> = {
             let (bd, ce) = (Rc::downgrade(&board), ce.clone());
             Rc::new(move || {
                 let Some(b) = bd.upgrade() else { return };
-                let c = ce.borrow();
-                let Some(id) = c.id.clone() else { return };
-                let mut text = String::new();
-                if c.private { text.push_str("@Privat\n"); }
-                for l in &c.lines { text.push_str(l); text.push('\n'); }
-                if c.lines.is_empty() { text.push_str(&format!("## {}\n", kind_name(&c.kind))); }
-                drop(c);
-                let (_, sh) = b.size();
-                let Some((r, size, group)) = b.objects.borrow().iter().find(|o| o.0 == id).and_then(|o| f4(&o.1, "rect").map(|r| (r, fnum(&o.1, "size", 0.02), fs(&o.1, "group")))) else { return };
-                let hpx = crate::annot::card_height_plain(&text, r[2] * b.size().0, size * sh);
-                let nh = r5(hpx / sh);
-                let dh = nh - r[3];
-                let mut m = Map::new();
-                m.insert("text".into(), json!(text));
-                m.insert("rect".into(), json!([r[0], r[1], r[2], nh]));
-                b.update(&id, m);
-                if dh.abs() > 1e-5 && !group.is_empty() {
-                    let below: Vec<String> = b.objects.borrow().iter()
-                        .filter(|o| o.0 != id && fs(&o.1, "group") == group)
-                        .filter(|o| obj_bbox(&o.1).map(|q| q[1] >= r[1] + r[3] - 0.003).unwrap_or(false))
-                        .map(|o| o.0.clone()).collect();
-                    for oid in below { b.shift_and_emit(&oid, 0.0, dh); }
-                }
+                let (id, text) = {
+                    let c = ce.borrow();
+                    let Some(id) = c.id.clone() else { return };
+                    let mut text = String::new();
+                    for t in &c.tags { text.push_str(t); text.push('\n'); }
+                    for l in &c.lines { text.push_str(l); text.push('\n'); }
+                    (id, text)
+                };
+                if b.get(&id).is_none() { ce.borrow_mut().id = None; return; }
+                b.push_undo();
+                b.quiet.set(true);
+                b.set_card_text(&id, &text);
+                b.quiet.set(false);
+                b.follow_arrows(&[id], true);
+                b.area.queue_draw();
             })
         };
-        // Einträge des aktuellen Bausteins anzeigen
+        // Einträge der aktuellen Karte anzeigen: abhaken, nach oben/unten, entfernen
         let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
         {
-            let (list, ce, publish, rb, cur) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone(), cur.clone());
+            let (list, ce, publish, rb, cur, cb_priv) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone(), cur.clone(), cb_priv.clone());
             let f: Rc<dyn Fn()> = Rc::new(move || {
                 while let Some(ch) = list.first_child() { list.remove(&ch); }
-                let (kind, lines, has) = { let c = ce.borrow(); (c.kind.clone(), c.lines.clone(), c.id.is_some()) };
-                cur.set_text(&if has { format!("Aktueller Baustein: {}", kind_name(&kind)) } else { "Noch kein Baustein: oben einen wählen".to_string() });
+                let (lines, has, private) = { let c = ce.borrow(); (c.lines.clone(), c.id.is_some(), c.tags.iter().any(|t| t.eq_ignore_ascii_case("@privat"))) };
+                cb_priv.set_active(private);
+                cur.set_text(if has { "Elemente der Karte" } else { "Neue Karte: erstes Element eingeben" });
+                let n = lines.len();
+                let again = |rb: &Rc<RefCell<Option<Rc<dyn Fn()>>>>| { let f = rb.borrow().clone(); if let Some(f) = f { glib::idle_add_local_once(move || f()); } };
                 for (i, l) in lines.iter().enumerate() {
-                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 2);
                     let task = l.strip_prefix("[x] ").map(|t| (true, t)).or_else(|| l.strip_prefix("[ ] ").map(|t| (false, t)));
                     match task {
                         Some((done, t)) => {
@@ -1197,23 +1117,38 @@ pub fn run(args: &[String]) -> i32 {
                             r.append(&cb);
                         }
                         None => {
-                            let lab = gtk::Label::new(Some(l.trim_start_matches("# ").trim_start_matches("## ")));
+                            let (txt, bold) = if let Some(x) = l.strip_prefix("# ") { (x, true) } else if let Some(x) = l.strip_prefix("## ") { (x, true) } else { (l.as_str(), false) };
+                            let lab = gtk::Label::new(Some(txt));
                             lab.set_xalign(0.0);
                             lab.set_hexpand(true);
                             lab.set_wrap(true);
-                            lab.add_css_class("wb-dim");
+                            lab.set_max_width_chars(28);
+                            lab.add_css_class(if bold { "wb-head" } else { "wb-dim" });
                             r.append(&lab);
                         }
                     }
+                    for (sym, tip, d) in [("▲", "nach oben", -1i32), ("▼", "nach unten", 1)] {
+                        let j = i as i32 + d;
+                        let btn = gtk::Button::with_label(sym);
+                        btn.add_css_class("flat");
+                        btn.set_tooltip_text(Some(tip));
+                        btn.set_sensitive(j >= 0 && (j as usize) < n);
+                        let (ce, publish, rb) = (ce.clone(), publish.clone(), rb.clone());
+                        btn.connect_clicked(move |_| {
+                            { let mut c = ce.borrow_mut(); if (j as usize) < c.lines.len() { c.lines.swap(i, j as usize); } }
+                            publish();
+                            again(&rb);
+                        });
+                        r.append(&btn);
+                    }
                     let del = gtk::Button::with_label("✕");
                     del.add_css_class("flat");
-                    del.set_tooltip_text(Some("Eintrag entfernen"));
+                    del.set_tooltip_text(Some("Element entfernen"));
                     let (ce, publish, rb) = (ce.clone(), publish.clone(), rb.clone());
                     del.connect_clicked(move |_| {
                         { let mut c = ce.borrow_mut(); if i < c.lines.len() { c.lines.remove(i); } }
                         publish();
-                        let f = rb.borrow().clone();
-                        if let Some(f) = f { glib::idle_add_local_once(move || f()); }
+                        again(&rb);
                     });
                     r.append(&del);
                     list.append(&r);
@@ -1221,79 +1156,97 @@ pub fn run(args: &[String]) -> i32 {
             });
             *rebuild.borrow_mut() = Some(f);
         }
-        // neuer Baustein: unter dem aktuellen andocken oder ein neues Modul beginnen
-        let dock_next = Rc::new(Cell::new(true));
-        let new_block = {
-            let (bd, ce, rebuild, e_new, dock_next, cb_priv) = (Rc::downgrade(&board), ce.clone(), rebuild.clone(), e_new.clone(), dock_next.clone(), cb_priv.clone());
-            Rc::new(move |kind: &str| {
-                let Some(b) = bd.upgrade() else { return };
-                let prev = ce.borrow().id.clone();
-                let prev_geo = prev.as_ref().and_then(|p| b.objects.borrow().iter().find(|o| &o.0 == p).and_then(|o| f4(&o.1, "rect").map(|r| (r, fs(&o.1, "group")))));
-                let (wf, size) = (0.22, 0.02);
-                let (_, sh) = b.size();
-                let text = format!("## {}\n", kind_name(kind));
-                let hpx = crate::annot::card_height_plain(&text, wf * b.size().0, size * sh);
-                let mut m = Map::new();
-                m.insert("type".into(), json!("card"));
-                m.insert("text".into(), json!(text));
-                m.insert("size".into(), json!(size));
-                m.insert("color".into(), json!(kind_color(kind)));
-                let group = match prev_geo {
-                    Some((r, g)) if dock_next.get() => {
-                        m.insert("rect".into(), json!([r[0], r5(r[1] + r[3] + DOCK_GAP), r[2], r5(hpx / sh)]));
-                        if g.is_empty() { let g = format!("m{}", prev.clone().unwrap_or_default()); if let Some(p) = &prev { b.set_group(p, &g); } g } else { g }
-                    }
-                    _ => {
-                        // gegenüber der Leiste, damit das Kartenfeld nichts verdeckt; Module nebeneinander
-                        let n = b.objects.borrow().iter().filter(|o| fs(&o.1, "type") == "card").map(|o| fs(&o.1, "group")).collect::<std::collections::HashSet<_>>().len();
-                        let x = if b.opts.borrow().right { 0.04 + 0.24 * (n % 3) as f64 } else { 1.0 - wf - 0.04 - 0.24 * (n % 3) as f64 };
-                        m.insert("rect".into(), json!([r5(x), 0.08, wf, r5(hpx / sh)]));
-                        String::new()
-                    }
-                };
-                dock_next.set(true);
-                let id = b.add(m);
-                let group = if group.is_empty() { format!("m{id}") } else { group };
-                b.set_group(&id, &group);
-                *ce.borrow_mut() = CardEdit { id: Some(id), kind: kind.to_string(), private: cb_priv.is_active(), lines: Vec::new() };
-                if let Some(f) = rebuild.borrow().clone() { f(); }
-                e_new.grab_focus();
-            })
-        };
+        // Element-Art wählen: Platzhalter im Eingabefeld passt sich an
         for (k, btn) in &kind_btns {
-            let (nb, k) = (new_block.clone(), k.clone());
-            btn.connect_clicked(move |_| nb(&k));
+            let (ce, k, e_new) = (ce.clone(), k.clone(), e_new.clone());
+            btn.connect_toggled(move |b| {
+                if !b.is_active() { return; }
+                ce.borrow_mut().kind = k.clone();
+                e_new.set_placeholder_text(Some(&format!("{} eingeben, Enter = hinzufügen", if k == "task" { "Aufgabe" } else { kind_name(&k) })));
+                e_new.grab_focus();
+            });
         }
         let add_line = {
-            let (ce, publish, rebuild, e_new, nb) = (ce.clone(), publish.clone(), rebuild.clone(), e_new.clone(), new_block.clone());
+            let (bd, ce, publish, rebuild, e_new, cb_priv) = (Rc::downgrade(&board), ce.clone(), publish.clone(), rebuild.clone(), e_new.clone(), cb_priv.clone());
             Rc::new(move || {
+                let Some(b) = bd.upgrade() else { return };
                 let t = e_new.text().trim().to_string();
                 if t.is_empty() { return; }
-                // ohne Baustein: eine Notiz anlegen
-                if ce.borrow().id.is_none() { nb("note"); }
+                let gone = ce.borrow().id.as_ref().map(|i| b.get(i).is_none()).unwrap_or(true);
+                if gone { let mut c = ce.borrow_mut(); c.id = None; c.lines.clear(); }
                 {
                     let mut c = ce.borrow_mut();
                     let line = match c.kind.as_str() {
-                        "head" => format!("# {t}"), "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
+                        "head" => if c.lines.iter().any(|l| l.starts_with("# ")) { format!("## {t}") } else { format!("# {t}") },
+                        "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
                         "link" => format!("Link: {t}"), "file" => format!("Datei: {t}"), "col" => format!("Farben: {t}"), "con" => format!("-> {t}"),
                         _ => format!("[ ] {t}"),
                     };
-                    // eine Überschrift hat nur eine Zeile
-                    if c.kind == "head" { c.lines.clear(); }
                     c.lines.push(line);
                 }
                 e_new.set_text("");
-                publish();
+                if ce.borrow().id.is_none() {
+                    // neue Karte an einer freien Stelle, gegenüber der Leiste
+                    let (sw, sh) = b.size();
+                    let (wf, size) = (0.22, 0.02);
+                    let mut text = String::new();
+                    if cb_priv.is_active() { text.push_str("@Privat\n"); }
+                    for l in &ce.borrow().lines { text.push_str(l); text.push('\n'); }
+                    let hf = crate::annot::card_height_plain(&text, wf * sw, size * sh) / sh;
+                    let pref = if b.opts.borrow().right { (0.04, 0.08) } else { (1.0 - wf - 0.04, 0.08) };
+                    let (x, y) = b.free_spot(pref, (wf, hf));
+                    let mut m = Map::new();
+                    m.insert("type".into(), json!("card"));
+                    m.insert("text".into(), json!(text));
+                    m.insert("size".into(), json!(size));
+                    m.insert("color".into(), json!(kind_color("head")));
+                    m.insert("rect".into(), json!([r5(x), r5(y), wf, r5(hf)]));
+                    let id = b.add(m);
+                    let mut c = ce.borrow_mut();
+                    c.id = Some(id.clone());
+                    c.tags = if cb_priv.is_active() { vec!["@Privat".into()] } else { Vec::new() };
+                    drop(c);
+                    *b.sel.borrow_mut() = vec![id];
+                    b.area.queue_draw();
+                } else {
+                    publish();
+                }
                 if let Some(f) = rebuild.borrow().clone() { f(); }
             })
         };
         { let a = add_line.clone(); e_new.connect_activate(move |_| a()); }
-        { let (ce, publish) = (ce.clone(), publish.clone()); cb_priv.connect_toggled(move |cb| { ce.borrow_mut().private = cb.is_active(); publish(); }); }
         {
-            let (ce, rebuild, dn) = (ce.clone(), rebuild.clone(), dock_next.clone());
+            let (ce, publish) = (ce.clone(), publish.clone());
+            cb_priv.connect_toggled(move |cb| {
+                let changed = {
+                    let mut c = ce.borrow_mut();
+                    let had = c.tags.iter().any(|t| t.eq_ignore_ascii_case("@privat"));
+                    if had == cb.is_active() { false } else {
+                        c.tags.retain(|t| !t.eq_ignore_ascii_case("@privat"));
+                        if cb.is_active() { c.tags.insert(0, "@Privat".into()); }
+                        true
+                    }
+                };
+                if changed { publish(); }
+            });
+        }
+        // eine mit dem Auswählen-Werkzeug gewählte Karte ins Feld laden
+        {
+            let (ce, rebuild, bd) = (ce.clone(), rebuild.clone(), Rc::downgrade(&board));
+            let f: Rc<dyn Fn(String)> = Rc::new(move |id: String| {
+                let Some(b) = bd.upgrade() else { return };
+                let Some(st) = b.get(&id) else { return };
+                let (tags, lines) = card_lines(&fs(&st, "text"));
+                { let mut c = ce.borrow_mut(); c.id = Some(id); c.tags = tags; c.lines = lines; }
+                if let Some(f) = rebuild.borrow().clone() { glib::idle_add_local_once(move || f()); }
+            });
+            *board.card_load.borrow_mut() = Some(f);
+        }
+        {
+            let (ce, rebuild, bd) = (ce.clone(), rebuild.clone(), Rc::downgrade(&board));
             b_new.connect_clicked(move |_| {
-                ce.borrow_mut().id = None;
-                dn.set(false);
+                { let mut c = ce.borrow_mut(); c.id = None; c.lines.clear(); c.tags.clear(); }
+                if let Some(b) = bd.upgrade() { b.sel.borrow_mut().clear(); b.area.queue_draw(); }
                 if let Some(f) = rebuild.borrow().clone() { f(); }
             });
         }
@@ -1301,8 +1254,8 @@ pub fn run(args: &[String]) -> i32 {
             let (ce, bd, rebuild) = (ce.clone(), Rc::downgrade(&board), rebuild.clone());
             b_hide.connect_clicked(move |_| {
                 let id = ce.borrow_mut().id.take();
-                if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); }
-                ce.borrow_mut().lines.clear();
+                if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); b.sel.borrow_mut().retain(|s| s != &id); b.area.queue_draw(); }
+                { let mut c = ce.borrow_mut(); c.lines.clear(); c.tags.clear(); }
                 if let Some(f) = rebuild.borrow().clone() { f(); }
             });
         }
@@ -1443,6 +1396,7 @@ pub fn run(args: &[String]) -> i32 {
             for (_, st) in b.objects.borrow().iter().filter(|o| filled(&o.1)) { draw_object(cr, st, w, h); }
             for (_, st) in b.objects.borrow().iter().filter(|o| !filled(&o.1)) { draw_object(cr, st, w, h); }
             if let Some(p) = b.preview.borrow().as_ref() { draw_object(cr, p, w, h); }
+            b.draw_ui(cr, w, h);
             // Klick-Ringe: wachsen und verblassen in 0,7 s
             {
                 let now = now_ms();
@@ -1489,13 +1443,8 @@ pub fn run(args: &[String]) -> i32 {
                     b.fill_at(p, shift);
                 }
                 Tool::Move => {
-                    b.moving.borrow_mut().clear();
-                    if let Some(id) = b.hit(p) {
-                        // Umschalt: nur dieses Teil, es wird aus dem Modul gelöst
-                        let ids = if shift { b.set_group(&id, ""); vec![id] } else { b.module_of(&id) };
-                        let objs = b.objects.borrow();
-                        *b.moving.borrow_mut() = ids.iter().filter_map(|i| objs.iter().find(|o| &o.0 == i).cloned()).collect();
-                    }
+                    b.sel_begin(p, shift);
+                    b.area.queue_draw();
                 }
                 Tool::Pointer => {
                     let mut m = Map::new();
@@ -1574,14 +1523,16 @@ pub fn run(args: &[String]) -> i32 {
         });
         let bd = Rc::downgrade(&board);
         let (ds, dp, pid) = (drag_start.clone(), drag_pts.clone(), pointer_id.clone());
-        drag.connect_drag_update(move |_, dx, dy| {
+        drag.connect_drag_update(move |g, dx, dy| {
             let Some(b) = bd.upgrade() else { return };
             let (w, h) = b.size();
             let s = ds.get();
             let p = (s.0 + dx / w, s.1 + dy / h);
             let t = b.tool.get();
             if t == Tool::Move {
-                let _ = b.move_to(dx / w, dy / h, false);
+                let sh = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+                b.sel_update(s, p, sh, false);
+                b.area.queue_draw();
                 return;
             }
             if t == Tool::Pointer {
@@ -1606,7 +1557,7 @@ pub fn run(args: &[String]) -> i32 {
         });
         let bd = Rc::downgrade(&board);
         let (ds, dp, pid) = (drag_start, drag_pts, pointer_id);
-        drag.connect_drag_end(move |_, dx, dy| {
+        drag.connect_drag_end(move |g, dx, dy| {
             let Some(b) = bd.upgrade() else { return };
             let (w, h) = b.size();
             let s = ds.get();
@@ -1614,7 +1565,9 @@ pub fn run(args: &[String]) -> i32 {
             let t = b.tool.get();
             *b.preview.borrow_mut() = None;
             if t == Tool::Move {
-                let _ = b.move_to(dx / w, dy / h, true);
+                let sh = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
+                b.sel_update(s, p, sh, true);
+                b.area.queue_draw();
                 return;
             }
             if t == Tool::Pointer {
@@ -1629,15 +1582,21 @@ pub fn run(args: &[String]) -> i32 {
                 // Pfeilspitze rastet am Rand der Form ein, auf die sie zeigt, und
                 // gehört dann zu deren Modul
                 if t == Tool::Arrow {
-                    let target = b.objects.borrow().iter().rev()
+                    // Anfang und Spitze hängen an der Form, in der sie liegen, und
+                    // folgen ihr beim Verschieben
+                    let find = |q: (f64, f64)| b.objects.borrow().iter().rev()
                         .filter(|o| matches!(fs(&o.1, "type").as_str(), "rect" | "ellipse" | "card" | "text" | "marker" | "icon"))
-                        .find(|o| obj_bbox(&o.1).map(|r| p.0 >= r[0] - 0.01 && p.0 <= r[0] + r[2] + 0.01 && p.1 >= r[1] - 0.015 && p.1 <= r[1] + r[3] + 0.015).unwrap_or(false))
+                        .find(|o| obj_bbox(&o.1).map(|r| q.0 >= r[0] - 0.01 && q.0 <= r[0] + r[2] + 0.01 && q.1 >= r[1] - 0.015 && q.1 <= r[1] + r[3] + 0.015).unwrap_or(false))
                         .map(|o| (o.0.clone(), o.1.clone()));
-                    if let Some((tid, st)) = target {
-                        if let Some(bp) = border_point(&st, s) { m.insert("to".into(), json!([r5(bp.0), r5(bp.1)])); }
-                        let g = fs(&st, "group");
-                        let g = if g.is_empty() { let g = format!("m{tid}"); b.set_group(&tid, &g); g } else { g };
-                        m.insert("group".into(), json!(g));
+                    let src = find(s);
+                    let dst = find(p).filter(|d| src.as_ref().map(|x| x.0 != d.0).unwrap_or(true));
+                    if let Some((sid, st)) = &src {
+                        if let Some(bp) = border_point(st, p) { m.insert("from".into(), json!([r5(bp.0), r5(bp.1)])); }
+                        m.insert("from_id".into(), json!(sid));
+                    }
+                    if let Some((tid, st)) = &dst {
+                        if let Some(bp) = border_point(st, s) { m.insert("to".into(), json!([r5(bp.0), r5(bp.1)])); }
+                        m.insert("to_id".into(), json!(tid));
                     }
                 }
                 b.add(m);
@@ -1652,9 +1611,25 @@ pub fn run(args: &[String]) -> i32 {
         let bd = Rc::downgrade(&board);
         keys.connect_key_pressed(move |_, key, _, state| {
             let Some(b) = bd.upgrade() else { return glib::Propagation::Proceed };
-            if key == gdk::Key::Escape { b.set_drawing(false); return glib::Propagation::Stop; }
-            if state.contains(gdk::ModifierType::CONTROL_MASK) && (key == gdk::Key::z || key == gdk::Key::Z) { b.undo(); return glib::Propagation::Stop; }
-            if key == gdk::Key::Delete { b.clear(); return glib::Propagation::Stop; }
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            let stop = |b: &Rc<Board>| { b.area.queue_draw(); glib::Propagation::Stop };
+            if key == gdk::Key::Escape {
+                if !b.sel.borrow().is_empty() { b.sel.borrow_mut().clear(); return stop(&b); }
+                b.set_drawing(false); return glib::Propagation::Stop;
+            }
+            if ctrl && (key == gdk::Key::z || key == gdk::Key::Z) { if shift { b.redo() } else { b.undo() }; return stop(&b); }
+            if ctrl && (key == gdk::Key::y || key == gdk::Key::Y) { b.redo(); return stop(&b); }
+            if ctrl && (key == gdk::Key::d || key == gdk::Key::D) { b.duplicate_sel(); return stop(&b); }
+            if ctrl && (key == gdk::Key::a || key == gdk::Key::A) {
+                *b.sel.borrow_mut() = b.objects.borrow().iter().filter(|o| fs(&o.1, "type") != "pointer").map(|o| o.0.clone()).collect();
+                return stop(&b);
+            }
+            if key == gdk::Key::Delete || key == gdk::Key::BackSpace { b.delete_sel(); return stop(&b); }
+            let step = if shift { 1.0 } else { 10.0 };
+            let nudge = match key { gdk::Key::Left => Some((-step, 0.0)), gdk::Key::Right => Some((step, 0.0)), gdk::Key::Up => Some((0.0, -step)), gdk::Key::Down => Some((0.0, step)), _ => None };
+            if let Some((x, y)) = nudge { if !b.sel.borrow().is_empty() { b.nudge_sel(x, y); return stop(&b); } }
+            if ctrl { return glib::Propagation::Proceed; }
             if let Some(c) = key.to_unicode() {
                 let c = c.to_ascii_uppercase().to_string();
                 if let Some((t, ..)) = Tool::ALL.iter().find(|x| x.3 == c) { b.select_tool(*t); return glib::Propagation::Stop; }
@@ -1752,6 +1727,536 @@ pub fn run(args: &[String]) -> i32 {
     emit(&json!({"op": "bereit"}));
     main_loop.run();
     0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auswählen, Ziehen mit Hilfslinien, Größe ändern, Bausteine einfügen, Rückgängig
+// (Bedienung nach dem Visionboard von WS.Productivity)
+
+/// laufende Geste des Auswahl-Werkzeugs
+#[derive(Default)]
+enum Gesture {
+    #[default]
+    None,
+    /// Auswahl (und was in Kreisen/Rahmen liegt) mit Zustand vor dem Ziehen
+    Move { orig: Vec<(String, Value)>, sel: Vec<String> },
+    /// Griff `handle` (0..8: oben links, oben, oben rechts, rechts, unten rechts, unten, unten links, links)
+    Resize { id: String, handle: usize, orig: [f64; 4] },
+    Rubber { a: (f64, f64) },
+}
+
+/// Fangweite der Hilfslinien und Raster in Pixeln
+const GUIDE_PX: f64 = 6.0;
+const GRID_PX: f64 = 10.0;
+const HANDLE_PX: f64 = 7.0;
+
+fn lines3(r: &[f64; 4], x: bool) -> [f64; 3] {
+    if x { [r[0], r[0] + r[2] / 2.0, r[0] + r[2]] } else { [r[1], r[1] + r[3] / 2.0, r[1] + r[3]] }
+}
+fn union(a: Option<[f64; 4]>, r: [f64; 4]) -> [f64; 4] {
+    match a { None => r, Some(q) => { let (x0, y0) = (q[0].min(r[0]), q[1].min(r[1])); let (x1, y1) = ((q[0] + q[2]).max(r[0] + r[2]), (q[1] + q[3]).max(r[1] + r[3])); [x0, y0, x1 - x0, y1 - y0] } }
+}
+fn inside(r: &[f64; 4], o: &[f64; 4]) -> bool { o[0] >= r[0] && o[1] >= r[1] && o[0] + o[2] <= r[0] + r[2] && o[1] + o[3] <= r[1] + r[3] }
+fn overlaps(r: &[f64; 4], o: &[f64; 4]) -> bool { o[0] < r[0] + r[2] && o[0] + o[2] > r[0] && o[1] < r[1] + r[3] && o[1] + o[3] > r[1] }
+
+/// Griffpunkte eines Rahmens (normalisiert)
+fn handle_points(r: &[f64; 4]) -> [(f64, f64); 8] {
+    let (x0, y0, x1, y1, xm, ym) = (r[0], r[1], r[0] + r[2], r[1] + r[3], r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    [(x0, y0), (xm, y0), (x1, y0), (x1, ym), (x1, y1), (xm, y1), (x0, y1), (x0, ym)]
+}
+
+/// Kartenzeilen ohne Kennzeichnungen; `# Titel` wird beim Einfügen in eine andere Karte zum Abschnitt
+fn card_lines(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut tags, mut lines) = (Vec::new(), Vec::new());
+    for l in text.lines() {
+        let t = l.trim_end();
+        if t.is_empty() { continue; }
+        if t.starts_with('@') && !t.contains(' ') { tags.push(t.to_string()); } else { lines.push(t.to_string()); }
+    }
+    (tags, lines)
+}
+
+impl Board {
+    fn snapshot(&self) -> Vec<(String, Value)> { self.objects.borrow().iter().filter(|o| fs(&o.1, "type") != "pointer").cloned().collect() }
+    /// Zustand vor einer Änderung merken (Strg+Z)
+    fn push_undo(&self) {
+        let s = self.snapshot();
+        let mut u = self.undo_stack.borrow_mut();
+        if u.last().map(|l| *l == s).unwrap_or(false) { return; }
+        u.push(s);
+        if u.len() > 200 { u.remove(0); }
+        self.redo_stack.borrow_mut().clear();
+    }
+    /// Zustand wiederherstellen und die Unterschiede an die Aufnahme melden
+    fn restore(&self, snap: Vec<(String, Value)>) {
+        let cur = self.snapshot();
+        for (id, _) in &cur { if !snap.iter().any(|s| &s.0 == id) { self.remove(id); } }
+        for (id, st) in &snap {
+            match cur.iter().find(|c| &c.0 == id) {
+                None => {
+                    let mut line = st.as_object().cloned().unwrap_or_default();
+                    line.insert("op".into(), json!("add"));
+                    emit(&Value::Object(line));
+                    self.objects.borrow_mut().push((id.clone(), st.clone()));
+                }
+                Some((_, c)) if c != st => {
+                    let fields = st.as_object().cloned().unwrap_or_default();
+                    let mut objs = self.objects.borrow_mut();
+                    if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { o.1 = st.clone(); }
+                    drop(objs);
+                    let mut line = fields;
+                    line.insert("op".into(), json!("update"));
+                    emit(&Value::Object(line));
+                }
+                _ => {}
+            }
+        }
+        // Reihenfolge wie im Schnappschuss
+        let mut objs = self.objects.borrow_mut();
+        objs.sort_by_key(|o| snap.iter().position(|s| s.0 == o.0).unwrap_or(usize::MAX));
+        drop(objs);
+        self.sel.borrow_mut().retain(|i| snap.iter().any(|s| &s.0 == i));
+        self.area.queue_draw();
+    }
+    fn undo(&self) {
+        let Some(s) = self.undo_stack.borrow_mut().pop() else { return };
+        self.redo_stack.borrow_mut().push(self.snapshot());
+        self.restore(s);
+    }
+    fn redo(&self) {
+        let Some(s) = self.redo_stack.borrow_mut().pop() else { return };
+        self.undo_stack.borrow_mut().push(self.snapshot());
+        self.restore(s);
+    }
+
+    fn get(&self, id: &str) -> Option<Value> { self.objects.borrow().iter().find(|o| o.0 == id).map(|o| o.1.clone()) }
+
+    /// Was beim Verschieben mitkommt: die Auswahl und alles, was ganz in einem
+    /// ausgewählten Kreis oder Rahmen liegt (wie Gruppenformen im Visionboard)
+    fn moving_set(&self, sel: &[String]) -> Vec<String> {
+        let objs = self.objects.borrow();
+        let mut out: Vec<String> = sel.to_vec();
+        for id in sel {
+            let Some(st) = objs.iter().find(|o| &o.0 == id).map(|o| &o.1) else { continue };
+            if !matches!(fs(st, "type").as_str(), "rect" | "ellipse") { continue; }
+            let Some(r) = obj_bbox(st) else { continue };
+            for (oid, o) in objs.iter() {
+                if out.contains(oid) || fs(o, "type") == "pointer" { continue; }
+                if o.get("from_id").is_some() || o.get("to_id").is_some() { continue; }
+                if let Some(q) = obj_bbox(o) { if inside(&r, &q) && q[2] * q[3] < r[2] * r[3] { out.push(oid.clone()); } }
+            }
+        }
+        out
+    }
+
+    /// Pfeile, die an verschobenen Teilen hängen, neu ausrichten
+    fn follow_arrows(&self, moved: &[String], emit_it: bool) {
+        let arrows: Vec<(String, Value)> = self.objects.borrow().iter()
+            .filter(|o| { let f = fs(&o.1, "from_id"); let t = fs(&o.1, "to_id"); (!f.is_empty() && moved.contains(&f)) || (!t.is_empty() && moved.contains(&t)) })
+            .cloned().collect();
+        for (aid, a) in arrows {
+            let (fid, tid) = (fs(&a, "from_id"), fs(&a, "to_id"));
+            let (fo, to) = (if fid.is_empty() { None } else { self.get(&fid) }, if tid.is_empty() { None } else { self.get(&tid) });
+            let center = |o: &Value| obj_bbox(o).map(|r| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
+            let mut from = f2(&a, "from").unwrap_or((0.0, 0.0));
+            let mut to_p = f2(&a, "to").unwrap_or((0.0, 0.0));
+            let fc = fo.as_ref().and_then(center).unwrap_or(from);
+            let tc = to.as_ref().and_then(center).unwrap_or(to_p);
+            if let Some(o) = &fo { if let Some(p) = border_point(o, tc) { from = p; } }
+            if let Some(o) = &to { if let Some(p) = border_point(o, fc) { to_p = p; } }
+            let mut m = Map::new();
+            m.insert("from".into(), json!([r5(from.0), r5(from.1)]));
+            m.insert("to".into(), json!([r5(to_p.0), r5(to_p.1)]));
+            if emit_it { self.update(&aid, m); } else {
+                let mut objs = self.objects.borrow_mut();
+                if let Some(o) = objs.iter_mut().find(|o| o.0 == aid) { if let Some(mm) = o.1.as_object_mut() { for (k, v) in m { mm.insert(k, v); } } }
+            }
+        }
+    }
+
+    /// Hilfslinien: Kanten und Mitten der bewegten Auswahl an denen anderer Teile ausrichten,
+    /// sonst am 10er-Raster. Liefert die Korrektur.
+    fn guides_for(&self, moving: &[String], bb: [f64; 4]) -> (f64, f64) {
+        let (w, h) = self.size();
+        let (tx, ty) = (GUIDE_PX / w, GUIDE_PX / h);
+        let objs = self.objects.borrow();
+        let others: Vec<[f64; 4]> = objs.iter().filter(|o| !moving.contains(&o.0) && !matches!(fs(&o.1, "type").as_str(), "pointer" | "pen"))
+            .filter(|o| o.1.get("from_id").is_none() && o.1.get("to_id").is_none()).filter_map(|o| obj_bbox(&o.1)).collect();
+        let mut guides = Vec::new();
+        let best = |x: bool| -> Option<(f64, f64, [f64; 4])> {
+            let mine = lines3(&bb, x);
+            let tol = if x { tx } else { ty };
+            let mut out: Option<(f64, f64, [f64; 4])> = None;
+            for r in &others {
+                for a in mine { for b in lines3(r, x) {
+                    let d = b - a;
+                    if d.abs() <= tol && out.map(|o| d.abs() < o.0.abs()).unwrap_or(true) { out = Some((d, b, *r)); }
+                } }
+            }
+            out
+        };
+        let gx = best(true);
+        let gy = best(false);
+        let ax = match gx {
+            Some((d, line, r)) => {
+                let (y0, y1) = (bb[1].min(r[1]) - 20.0 / h, (bb[1] + bb[3]).max(r[1] + r[3]) + 20.0 / h);
+                guides.push([line, y0, line, y1]);
+                d
+            }
+            None if self.grid.get() => ((bb[0] * w / GRID_PX).round() * GRID_PX) / w - bb[0],
+            None => 0.0,
+        };
+        let ay = match gy {
+            Some((d, line, r)) => {
+                let (x0, x1) = (bb[0].min(r[0]) - 20.0 / w, (bb[0] + bb[2]).max(r[0] + r[2]) + 20.0 / w);
+                guides.push([x0, line, x1, line]);
+                d
+            }
+            None if self.grid.get() => ((bb[1] * h / GRID_PX).round() * GRID_PX) / h - bb[1],
+            None => 0.0,
+        };
+        drop(objs);
+        *self.guides.borrow_mut() = guides;
+        (ax, ay)
+    }
+
+    /// Einfügestelle in einer Karte unter dem Punkt: (Karte, Zeilenindex, y der Linie)
+    fn merge_target_at(&self, p: (f64, f64), not: &[String]) -> Option<(String, usize, f64)> {
+        let (w, h) = self.size();
+        let objs = self.objects.borrow();
+        let (id, st) = objs.iter().rev().filter(|o| fs(&o.1, "type") == "card" && !not.contains(&o.0))
+            .find(|o| f4(&o.1, "rect").map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false))?;
+        let r = f4(st, "rect")?;
+        let (tags, lines) = card_lines(&fs(st, "text"));
+        let base = fnum(st, "size", 0.02) * h;
+        let mut best = (0usize, f64::MAX, r[1] + r[3]);
+        for k in 0..=lines.len() {
+            // Höhe bis zur Zeile k = Lage der Einfügelinie
+            let mut t = tags.join("\n");
+            if !t.is_empty() { t.push('\n'); }
+            t.push_str(&lines[..k].join("\n"));
+            let y = if k == 0 && tags.is_empty() { r[1] + base * 1.1 / h } else { r[1] + (crate::annot::card_height_plain(&t, r[2] * w, base) - base * 0.9) / h };
+            // vor der Überschrift wird nichts eingefügt
+            if k == 0 && lines.first().map(|l| l.starts_with("# ")).unwrap_or(false) { continue; }
+            let d = (y - p.1).abs();
+            if d < best.1 { best = (k, d, y); }
+        }
+        Some((id.clone(), best.0, best.2))
+    }
+
+    /// Quellkarte in die Zielkarte einfügen (an Zeile k) und auflösen
+    fn merge_into(&self, src: &str, target: &str, k: usize) {
+        let (Some(s), Some(t)) = (self.get(src), self.get(target)) else { return };
+        let (_, sl) = card_lines(&fs(&s, "text"));
+        let (tt, mut tl) = card_lines(&fs(&t, "text"));
+        let ins: Vec<String> = sl.into_iter().map(|l| if let Some(x) = l.strip_prefix("# ") { format!("## {x}") } else { l }).collect();
+        let k = k.min(tl.len());
+        for (i, l) in ins.into_iter().enumerate() { tl.insert(k + i, l); }
+        let mut text = tt.join("\n");
+        if !text.is_empty() { text.push('\n'); }
+        text.push_str(&tl.join("\n"));
+        text.push('\n');
+        self.set_card_text(target, &text);
+        // Pfeile der Quellkarte gehen auf das Ziel über
+        let arrows: Vec<(String, String, String)> = self.objects.borrow().iter().map(|o| (o.0.clone(), fs(&o.1, "from_id"), fs(&o.1, "to_id"))).filter(|a| a.1 == src || a.2 == src).collect();
+        for (aid, f, to) in arrows {
+            let mut m = Map::new();
+            if f == src { m.insert("from_id".into(), json!(target)); }
+            if to == src { m.insert("to_id".into(), json!(target)); }
+            self.update(&aid, m);
+        }
+        self.quiet.set(true);
+        self.remove(src);
+        self.quiet.set(false);
+        self.follow_arrows(&[target.to_string()], true);
+        *self.sel.borrow_mut() = vec![target.to_string()];
+    }
+
+    /// Text einer Karte setzen und ihre Höhe anpassen
+    fn set_card_text(&self, id: &str, text: &str) {
+        let Some(st) = self.get(id) else { return };
+        let Some(r) = f4(&st, "rect") else { return };
+        let (w, h) = self.size();
+        let hpx = crate::annot::card_height_plain(text, r[2] * w, fnum(&st, "size", 0.02) * h);
+        let mut m = Map::new();
+        m.insert("text".into(), json!(text));
+        m.insert("rect".into(), json!([r[0], r[1], r[2], r5(hpx / h)]));
+        self.update(id, m);
+    }
+
+    /// Freie Stelle für ein neues Teil (Größe in Anteilen) suchen, ausgehend von `pref`
+    fn free_spot(&self, pref: (f64, f64), size: (f64, f64)) -> (f64, f64) {
+        let (w, h) = self.size();
+        let others: Vec<[f64; 4]> = self.objects.borrow().iter().filter(|o| fs(&o.1, "type") != "pointer").filter_map(|o| obj_bbox(&o.1)).collect();
+        let fits = |x: f64, y: f64| x >= 0.0 && y >= 0.0 && x + size.0 <= 1.0 && y + size.1 <= 1.0 && !others.iter().any(|r| overlaps(&[x - 20.0 / w, y - 20.0 / h, size.0 + 40.0 / w, size.1 + 40.0 / h], r));
+        if fits(pref.0, pref.1) { return pref; }
+        let step = (size.0.max(size.1 * h / w) * w * 0.5).max(40.0);
+        for ring in 1..14 {
+            for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                let (x, y) = (pref.0 + dx * ring as f64 * step / w, pref.1 + dy * ring as f64 * step / h);
+                if fits(x, y) { return (x, y); }
+            }
+        }
+        (pref.0 + 30.0 / w, pref.1 + 30.0 / h)
+    }
+
+    // ---- Geste des Auswahl-Werkzeugs
+
+    fn sel_begin(&self, p: (f64, f64), shift: bool) {
+        let (w, h) = self.size();
+        // Griff der einzelnen Auswahl?
+        let single = { let s = self.sel.borrow(); if s.len() == 1 { Some(s[0].clone()) } else { None } };
+        if let Some(id) = single {
+            if let Some(st) = self.get(&id) {
+                let ty = fs(&st, "type");
+                if let (true, Some(r)) = (matches!(ty.as_str(), "rect" | "ellipse" | "card"), f4(&st, "rect")) {
+                    for (i, hp) in handle_points(&r).iter().enumerate() {
+                        if ty == "card" && i != 3 && i != 7 { continue; }
+                        if ((hp.0 - p.0) * w).abs() <= HANDLE_PX + 2.0 && ((hp.1 - p.1) * h).abs() <= HANDLE_PX + 2.0 {
+                            self.push_undo();
+                            *self.gesture.borrow_mut() = Gesture::Resize { id, handle: i, orig: r };
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        match self.hit(p) {
+            Some(id) => {
+                if shift {
+                    let mut s = self.sel.borrow_mut();
+                    if let Some(i) = s.iter().position(|x| *x == id) { s.remove(i); } else { s.push(id.clone()); }
+                } else if !self.sel.borrow().contains(&id) {
+                    *self.sel.borrow_mut() = vec![id.clone()];
+                }
+                let sel = self.sel.borrow().clone();
+                if !sel.contains(&id) { *self.gesture.borrow_mut() = Gesture::None; self.area.queue_draw(); return; }
+                self.push_undo();
+                let ids = self.moving_set(&sel);
+                let objs = self.objects.borrow();
+                let orig = ids.iter().filter_map(|i| objs.iter().find(|o| &o.0 == i).cloned()).collect();
+                drop(objs);
+                *self.gesture.borrow_mut() = Gesture::Move { orig, sel };
+            }
+            None => {
+                if !shift { self.sel.borrow_mut().clear(); }
+                *self.gesture.borrow_mut() = Gesture::Rubber { a: p };
+            }
+        }
+        self.area.queue_draw();
+        self.sel_changed();
+    }
+
+    fn sel_update(&self, start: (f64, f64), p: (f64, f64), shift: bool, done: bool) {
+        let (w, h) = self.size();
+        let g = std::mem::take(&mut *self.gesture.borrow_mut());
+        match &g {
+            Gesture::Move { orig, sel } => {
+                let (dx, dy) = (p.0 - start.0, p.1 - start.1);
+                let ids: Vec<String> = orig.iter().map(|o| o.0.clone()).collect();
+                // eine einzelne Karte über einer anderen: Baustein einfügen (Umschalt = nur ablegen)
+                let one_card = sel.len() == 1 && orig.iter().find(|o| o.0 == sel[0]).map(|o| fs(&o.1, "type") == "card").unwrap_or(false);
+                let merge = if one_card && !shift { self.merge_target_at(p, &ids) } else { None };
+                let (ax, ay) = if merge.is_some() || (dx.abs() * w < 3.0 && dy.abs() * h < 3.0) {
+                    self.guides.borrow_mut().clear();
+                    (0.0, 0.0)
+                } else {
+                    let mut bb = None;
+                    for (i, st) in orig { if sel.contains(i) { if let Some(r) = obj_bbox(st) { bb = Some(union(bb, r)); } } }
+                    match bb { Some(b) => self.guides_for(&ids, [b[0] + dx, b[1] + dy, b[2], b[3]]), None => (0.0, 0.0) }
+                };
+                let mut changes = Vec::new();
+                {
+                    let mut objs = self.objects.borrow_mut();
+                    for (id, st) in orig {
+                        let mut v = st.clone();
+                        let f = shift_obj(&mut v, dx + ax, dy + ay);
+                        if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { o.1 = v; }
+                        changes.push((id.clone(), f));
+                    }
+                }
+                *self.merge_hint.borrow_mut() = merge.as_ref().map(|m| (m.0.clone(), m.2));
+                if done {
+                    self.guides.borrow_mut().clear();
+                    *self.merge_hint.borrow_mut() = None;
+                    if let Some((target, k, _)) = merge {
+                        self.merge_into(&sel[0], &target, k);
+                    } else if dx.abs() * w >= 1.0 || dy.abs() * h >= 1.0 {
+                        for (id, f) in changes { if !f.is_empty() { self.update(&id, f); } }
+                        self.follow_arrows(&ids, true);
+                    } else {
+                        // nur geklickt: Rückgängig-Schritt wieder weg
+                        self.undo_stack.borrow_mut().pop();
+                    }
+                } else {
+                    self.follow_arrows(&ids, false);
+                    *self.gesture.borrow_mut() = g;
+                }
+            }
+            Gesture::Resize { id, handle, orig } => {
+                let r = *orig;
+                let (mut x0, mut y0, mut x1, mut y1) = (r[0], r[1], r[0] + r[2], r[1] + r[3]);
+                let (dx, dy) = (p.0 - start.0, p.1 - start.1);
+                match handle { 0 | 6 | 7 => x0 += dx, 2 | 3 | 4 => x1 += dx, _ => {} }
+                match handle { 0 | 1 | 2 => y0 += dy, 4 | 5 | 6 => y1 += dy, _ => {} }
+                let (mw, mh) = (20.0 / w, 20.0 / h);
+                if x1 - x0 < mw { if matches!(handle, 0 | 6 | 7) { x0 = x1 - mw; } else { x1 = x0 + mw; } }
+                if y1 - y0 < mh { if matches!(handle, 0 | 1 | 2) { y0 = y1 - mh; } else { y1 = y0 + mh; } }
+                let st = self.get(id);
+                let is_card = st.as_ref().map(|s| fs(s, "type") == "card").unwrap_or(false);
+                let rect = if is_card {
+                    // Karten nur in der Breite; die Höhe ergibt sich aus dem Inhalt
+                    let mw = 140.0 / w;
+                    let (x0, x1) = if matches!(handle, 0 | 6 | 7) { (x0.min(x1 - mw), x1) } else { (x0, x1.max(x0 + mw)) };
+                    let s = st.unwrap();
+                    let hpx = crate::annot::card_height_plain(&fs(&s, "text"), (x1 - x0) * w, fnum(&s, "size", 0.02) * h);
+                    [r5(x0), r[1], r5(x1 - x0), r5(hpx / h)]
+                } else { [r5(x0), r5(y0), r5(x1 - x0), r5(y1 - y0)] };
+                let mut m = Map::new();
+                m.insert("rect".into(), json!(rect));
+                if done {
+                    self.update(id, m);
+                    self.follow_arrows(&[id.clone()], true);
+                } else {
+                    {
+                        let mut objs = self.objects.borrow_mut();
+                        if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { if let Some(mm) = o.1.as_object_mut() { mm.insert("rect".into(), json!(rect)); } }
+                    }
+                    self.follow_arrows(&[id.clone()], false);
+                    *self.gesture.borrow_mut() = g;
+                }
+            }
+            Gesture::Rubber { a } => {
+                let rr = [a.0.min(p.0), a.1.min(p.1), (a.0 - p.0).abs(), (a.1 - p.1).abs()];
+                if done {
+                    *self.rubber.borrow_mut() = None;
+                    let hits: Vec<String> = self.objects.borrow().iter().filter(|o| fs(&o.1, "type") != "pointer")
+                        .filter(|o| obj_bbox(&o.1).map(|q| overlaps(&rr, &q)).unwrap_or(false)).map(|o| o.0.clone()).collect();
+                    let mut s = self.sel.borrow_mut();
+                    for i in hits { if !s.contains(&i) { s.push(i); } }
+                    drop(s);
+                    self.sel_changed();
+                } else {
+                    *self.rubber.borrow_mut() = Some(rr);
+                    *self.gesture.borrow_mut() = g;
+                }
+            }
+            Gesture::None => {}
+        }
+        self.area.queue_draw();
+    }
+
+    /// Auswahl löschen (Entf)
+    fn delete_sel(&self) {
+        let ids = self.sel.borrow().clone();
+        if ids.is_empty() { return; }
+        self.push_undo();
+        let all = self.moving_set(&ids);
+        self.quiet.set(true);
+        for i in &all { self.remove(i); }
+        self.quiet.set(false);
+        // Pfeile, die an Gelöschtem hingen, bleiben stehen, hängen aber nicht mehr
+        self.sel.borrow_mut().clear();
+        self.sel_changed();
+    }
+    /// Auswahl verdoppeln (Strg+D), 20 Pixel versetzt
+    fn duplicate_sel(self: &Rc<Self>) {
+        let ids = self.sel.borrow().clone();
+        if ids.is_empty() { return; }
+        self.push_undo();
+        let (w, h) = self.size();
+        let mut new_sel = Vec::new();
+        self.quiet.set(true);
+        for id in self.moving_set(&ids) {
+            let Some(mut st) = self.get(&id) else { continue };
+            shift_obj(&mut st, 20.0 / w, 20.0 / h);
+            let Some(mut m) = st.as_object().cloned() else { continue };
+            m.remove("id"); m.remove("from_id"); m.remove("to_id");
+            let nid = self.add(m);
+            if ids.contains(&id) { new_sel.push(nid); }
+        }
+        self.quiet.set(false);
+        *self.sel.borrow_mut() = new_sel;
+        self.sel_changed();
+    }
+    /// Auswahl mit den Pfeiltasten schieben
+    fn nudge_sel(&self, dxp: f64, dyp: f64) {
+        let ids = self.sel.borrow().clone();
+        if ids.is_empty() { return; }
+        self.push_undo();
+        let (w, h) = self.size();
+        let all = self.moving_set(&ids);
+        for i in &all { self.shift_and_emit(i, dxp / w, dyp / h); }
+        self.follow_arrows(&all, true);
+    }
+    /// Auswahl geändert: ist eine Karte gewählt, zeigt das Kartenfeld sie an
+    fn sel_changed(&self) {
+        let s = self.sel.borrow().clone();
+        if s.len() == 1 && self.get(&s[0]).map(|v| fs(&v, "type") == "card").unwrap_or(false) {
+            let f = self.card_load.borrow().clone();
+            if let Some(f) = f { f(s[0].clone()); }
+        }
+    }
+
+    /// Auswahl, Griffe, Hilfslinien, Auswahlrahmen und Einfügelinie zeichnen (nur auf der Ebene, nie im Video)
+    fn draw_ui(&self, cr: &cairo::Context, w: f64, h: f64) {
+        let green = crate::model::parse_color("#00e676");
+        let orange = crate::model::parse_color("#ff6a00");
+        let sel = self.sel.borrow().clone();
+        cr.set_line_width(1.5);
+        for id in &sel {
+            let Some(st) = self.get(id) else { continue };
+            let Some(r) = obj_bbox(&st) else { continue };
+            let (x, y, rw, rh) = (r[0] * w - 4.0, r[1] * h - 4.0, r[2] * w + 8.0, r[3] * h + 8.0);
+            cr.set_source_rgba(green.0, green.1, green.2, 0.95);
+            cr.set_dash(&[6.0, 4.0], 0.0);
+            cr.rectangle(x, y, rw, rh);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+            if sel.len() == 1 {
+                let ty = fs(&st, "type");
+                if let (true, Some(rr)) = (matches!(ty.as_str(), "rect" | "ellipse" | "card"), f4(&st, "rect")) {
+                    for (i, hp) in handle_points(&rr).iter().enumerate() {
+                        if ty == "card" && i != 3 && i != 7 { continue; }
+                        let (hx, hy) = (hp.0 * w, hp.1 * h);
+                        cr.rectangle(hx - HANDLE_PX / 2.0 - 1.0, hy - HANDLE_PX / 2.0 - 1.0, HANDLE_PX + 2.0, HANDLE_PX + 2.0);
+                        cr.set_source_rgb(0.016, 0.075, 0.094);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgb(green.0, green.1, green.2);
+                        let _ = cr.stroke();
+                    }
+                }
+            }
+        }
+        cr.set_source_rgba(orange.0, orange.1, orange.2, 0.95);
+        cr.set_line_width(1.5);
+        for g in self.guides.borrow().iter() {
+            cr.move_to(g[0] * w, g[1] * h);
+            cr.line_to(g[2] * w, g[3] * h);
+            let _ = cr.stroke();
+        }
+        if let Some(r) = *self.rubber.borrow() {
+            cr.rectangle(r[0] * w, r[1] * h, r[2] * w, r[3] * h);
+            cr.set_source_rgba(green.0, green.1, green.2, 0.12);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(green.0, green.1, green.2, 0.9);
+            let _ = cr.stroke();
+        }
+        if let Some((id, y)) = self.merge_hint.borrow().clone() {
+            if let Some(r) = self.get(&id).and_then(|s| f4(&s, "rect")) {
+                // Karte hervorheben und Einfügelinie
+                crate::ui::rounded_rect(cr, r[0] * w - 3.0, r[1] * h - 3.0, r[2] * w + 6.0, r[3] * h + 6.0, 10.0);
+                cr.set_source_rgba(green.0, green.1, green.2, 0.9);
+                cr.set_line_width(2.5);
+                let _ = cr.stroke();
+                cr.set_line_width(3.5);
+                cr.move_to(r[0] * w + 10.0, y * h);
+                cr.line_to((r[0] + r[2]) * w - 10.0, y * h);
+                let _ = cr.stroke();
+                for xx in [r[0] * w + 10.0, (r[0] + r[2]) * w - 10.0] { cr.arc(xx, y * h, 4.0, 0.0, std::f64::consts::TAU); let _ = cr.fill(); }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

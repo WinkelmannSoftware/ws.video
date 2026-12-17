@@ -52,12 +52,16 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
-### Bausteine und Module ab 0.16.0
+### Bedienung wie im Visionboard ab 0.17.0
 
-- **Verschieben** (Hand, Taste V): jedes Teil lässt sich ziehen und rastet magnetisch an Kanten anderer Teile ein. Was aneinander andockt, wird ein Modul und bewegt sich gemeinsam. Umschalt+Ziehen löst ein Teil aus dem Modul.
-- Text hat keinen Hintergrund mehr (dunkler Rand für Lesbarkeit). Text, Nummern und Symbole in einem Kreis oder Rahmen gehören zu dessen Modul; gefüllte Kreise und Rahmen liegen immer im Hintergrund.
-- Eine Pfeilspitze, die auf einer Form endet, rastet an deren Rand ein und gehört zu ihrem Modul.
-- Projektkarte aus Bausteinen: Überschrift, Notiz, To-do-Liste, Bild, Video, Link, Datei, Farben, Verbindung, in jeder Reihenfolge und beliebig oft. Jeder neue Baustein dockt unter dem aktuellen an; „Neues Modul“ beginnt ein eigenes. Das Feld öffnet sich direkt neben der Leiste.
+- **Auswählen** (Pfeil, Taste V): Klick wählt ein Teil, Umschalt+Klick nimmt weitere dazu, ein Rahmen auf freier Fläche wählt alles, was er berührt. Gewählte Teile haben einen grün gestrichelten Rahmen und Griffe.
+- **Ziehen** verschiebt die Auswahl. Orange Hilfslinien zeigen, wenn Kanten oder Mitten mit anderen Teilen fluchten (Fangbereich 6 Pixel), sonst rastet das Teil im 10-Pixel-Raster ein. Was ganz in einem gewählten Kreis oder Rahmen liegt, wandert mit.
+- **Griffe:** Rahmen und Kreise an acht Griffen vergrößern, Karten nur in der Breite (die Höhe folgt dem Inhalt).
+- **Karten zusammenführen:** eine Karte auf eine andere ziehen, eine grüne Linie zeigt die Einfügestelle. Mit Umschalt wird nur abgelegt.
+- **Pfeile hängen an Formen:** beginnt oder endet ein Pfeil in einer Form, Karte oder einem Text, folgt er ihr beim Verschieben.
+- **Tasten:** Strg+Z rückgängig, Strg+Y oder Strg+Umschalt+Z wiederholen, Strg+D verdoppeln, Strg+A alles wählen, Entf löschen, Pfeiltasten schieben um 10 Pixel (mit Umschalt 1 Pixel), Esc hebt die Auswahl auf (zweimal: Zeichnen aus).
+- **Projektkarte:** Element wählen (Überschrift, Notiz, To-do, Bild, Video, Link, Datei, Farben, Verbindung), Text eingeben, Enter. Jedes Element kommt unten in dieselbe Karte, in jeder Reihenfolge und beliebig oft; im Feld lassen sich Elemente mit ▲▼ umsortieren und mit ✕ entfernen. Eine gewählte Karte wird im Feld bearbeitet. „Neue Karte“ setzt die nächste an eine freie Stelle.
+- Farben im CI-Design: dunkles Blaugrün, Grün #00e676, Neongrün, Neonorange.
 
 ## Projektkarten (Bausteine)
 

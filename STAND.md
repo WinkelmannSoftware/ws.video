@@ -1,4 +1,6 @@
-# WS.Video – STAND.md (Schritt V0)
+# WS.Video – STAND.md (Arbeitspaket V0)
+
+> **Versionen:** V0 bis V4 sind nur die Namen der Arbeitspakete aus dem Entwicklungsplan, keine Versionsnummern. Es ist keine neue Software: WS.Video zählt von **0.9.1** weiter. Die wsrec-Erweiterung (Pakete V1 und V2) erscheint als **WS.Video 0.10.0**, Korrekturen danach als 0.10.1, 0.10.2 usw. Schnitt und Export aus V3/V4 (Januar 2027) kommen als 0.11.0.
 
 Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-ex9s3g`, PR #1, identisch mit `ws-video/aktuell/ws-video-0.9.1.tar.gz`) · am Code wurde nichts geändert.
 
@@ -40,7 +42,7 @@ Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-e
 ### Grundsatz (Andre, 17.12.)
 Das vorhandene WS.Video wird erweitert, es entsteht kein zweites Programm und kein zweites Projektformat. Ein wsrec-Paket wird beim Öffnen auf das vorhandene `Project` abgebildet. Danach ist es ein ganz normales WS.Video-Projekt: Die Aufnahme lässt sich mit den vorhandenen Werkzeugen schneiden (Teilen, Bereich herausschneiden mit Lückenschluss, Trimmen, Übergänge, Ton verbessern, Export), und das Whiteboard aus WS Remote liegt als eigene Spur darüber und lässt sich korrigieren. Die Originaldateien des Pakets werden nie verändert.
 
-### V1 – wsrec öffnen, Video und Whiteboard anzeigen (fällig 20.12.)
+### Arbeitspaket V1 (für 0.10.0) – wsrec öffnen, Video und Whiteboard anzeigen (fällig 20.12.)
 1. `wsrec.rs` (neu): `manifest.json`, `events.jsonl`, `whiteboard.v1.jsonl` lesen (serde), Formatversion prüfen, verständliche Fehlermeldung bei unbekannter Version oder fehlender Datei.
 2. Abbildung auf `Project`:
    - Projektgröße und Bildrate aus dem Bildschirmvideo,
@@ -54,7 +56,7 @@ Das vorhandene WS.Video wird erweitert, es entsteht kein zweites Programm und ke
 
 Schätzung: 1 Tag, mit Freihand 1,5 Tage.
 
-### V2 – Whiteboard bearbeiten, neue Version statt Überschreiben (fällig 27.12.)
+### Arbeitspaket V2 (für 0.10.0) – Whiteboard bearbeiten, neue Version statt Überschreiben (fällig 27.12.)
 1. Whiteboard-Clips mit den vorhandenen Werkzeugen bearbeiten (verschieben, Größe, Farbe, Strich, Text, löschen, neu anlegen). Pfeil bekommt Griffe an Anfang und Ende.
 2. Befehl „Whiteboard als neue Version speichern“: Spur „Whiteboard“ zurück in das Format `whiteboard.v1.jsonl` schreiben (normalisierte Koordinaten, ms-Zeitbasis, Objekt-IDs bleiben, neue Objekte bekommen neue IDs).
 3. Ablage unter `edits/` mit nächster Versionsnummer, SHA-256 und Vorgänger im Manifest, genau wie in AUFZEICHNUNGSFORMAT.md beschrieben. Original bleibt unverändert; schon vorhandene Versionen werden nie überschrieben. Beim Öffnen lädt WS.Video die neueste Version und zeigt, auf welcher es steht.

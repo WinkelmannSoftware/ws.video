@@ -1,6 +1,6 @@
 # WS.Video – STAND.md (Arbeitspaket V0)
 
-> **Versionen:** V0 bis V4 sind nur die Namen der Arbeitspakete aus dem Entwicklungsplan, keine Versionsnummern. Es ist keine neue Software: WS.Video zählt von **0.9.1** weiter. Die wsrec-Erweiterung (Pakete V1 und V2) erscheint als **WS.Video 0.10.0**, Korrekturen danach als 0.10.1, 0.10.2 usw. Das Whiteboard im eigenen Rekorder (Paket W, Januar 2027) kommt als 0.11.0, Schnitt und Export aus V3/V4 danach als 0.12.0.
+> **Versionen:** V0 bis V4 sind nur die Namen der Arbeitspakete aus dem Entwicklungsplan, keine Versionsnummern. Es ist keine neue Software: WS.Video zählt von **0.9.1** weiter. Die wsrec-Erweiterung (Pakete V1 und V2) erscheint als **WS.Video 0.10.0**, Korrekturen danach als 0.10.1, 0.10.2 usw. Whiteboard und Schritt-Anleitung im eigenen Rekorder (Paket W, Januar 2027) kommt als 0.11.0, Schnitt und Export aus V3/V4 danach als 0.12.0.
 
 Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-ex9s3g`, PR #1, identisch mit `ws-video/aktuell/ws-video-0.9.1.tar.gz`) · am Code wurde nichts geändert.
 
@@ -68,12 +68,14 @@ Schätzung: 1 Tag.
 Weil das Paket ein normales Projekt wird, gehen Schneiden und Export schon ab V1: Das vorhandene Herausschneiden mit Lückenschluss verschiebt alle Spuren gemeinsam, also bleiben die Whiteboard-Markierungen an ihrer Stelle im Bild. Der Export brennt die Markierungen schon heute ein, weil sie Clips sind.
 V3/V4 bleiben für das, was darüber hinausgeht: Markierungen, die über eine Schnittstelle reichen, sauber kürzen; nach dem Schnitt die neue Whiteboard-Version mit umgerechneter Zeit nach `edits/` schreiben; Export-Vorlage für Schulungsvideos.
 
-### Arbeitspaket W – Whiteboard direkt im WS.Video-Rekorder (Wunsch Andre, 17.12.)
+### Arbeitspaket W – Whiteboard und Schritt-Anleitung direkt im WS.Video-Rekorder (Wunsch Andre, 17.12.)
 Ziel: Schulungsvideos auch ohne WS Remote aufnehmen. Im Aufnahme-Fenster gibt es einen Haken „Whiteboard“. Ist er an, kann man während der Aufnahme auf den Bildschirm zeichnen (Pfeil, Rechteck, Ellipse, Text, Freihand, Radierer), per Tastenkürzel ein- und ausschalten.
 - **Gleiches Format:** Die Markierungen landen als `whiteboard.v1.jsonl` (und Klicks als `events.jsonl`) in der Aufnahme, genau wie bei WS Remote. Damit gehen Öffnen, Korrigieren, Versionen und Schnitt aus V1/V2 ohne zusätzlichen Code. Eine Aufnahme von WS.Video und eine von WS Remote verhalten sich im Editor gleich.
 - **Eigene Ebene:** Die Zeichenfläche ist ein durchsichtiges Fenster über dem Bildschirm, das selbst nicht mit aufgenommen wird (Hyprland-Fensterregel `noscreenshare`; bei Andre zu prüfen). So bleibt das Bildschirmvideo sauber und die Markierungen bleiben bearbeitbar.
 - **Wiederverwendung:** Zeichnen und Werkzeuge der Anmerkungen (`annot.rs`) gibt es schon. Ist WS Remote ebenfalls Rust/GTK, kann der Zeichenteil aus R3 übernommen werden.
-- **Schätzung:** 2 bis 3 Tage (Zeichenfenster und Werkzeuge 1,5, Aufzeichnen ins Format 0,5, Tests und Feinschliff 0,5 bis 1).
+- **Haken „Schritt-Anleitung erstellen“:** Nach der Aufnahme erzeugt WS.Video daraus eine bebilderte Anleitung in Markdown, ohne KI, wie R4 bei WS Remote: je Klick bzw. je gesetztem Marker ein Schritt mit Standbild aus dem Video (Klickstelle und Whiteboard-Markierungen eingezeichnet), Zeitpunkt und dem Namen des aktiven Fensters (über Hyprland, wird bei der Aufnahme mitgeschrieben). Ablage `anleitung/anleitung.md` mit Bildern in `anleitung/bilder/`. Wird später eine Markierung korrigiert, entsteht eine neue Fassung der Anleitung, die alte bleibt. Ziel ist dasselbe Ergebnis wie bei WS Remote; kann R4 als Bibliothek genutzt werden, entfällt ein Teil der Arbeit.
+- **KI-formulierte SOP:** nicht in Paket W. Sie folgt wie im Gesamtplan ab Februar 2027 (Transkript + Schritte → SOP-Entwurf) und wird dann in WS.Video als weitere Option an denselben Haken angehängt.
+- **Schätzung:** 3,5 bis 4,5 Tage: Zeichenfenster und Werkzeuge 1,5, Aufzeichnen ins Format 0,5, Schritt-Anleitung 1 bis 1,5, Tests und Feinschliff 0,5 bis 1.
 - **Einordnung:** nach dem 31.12., im Januar 2027 vor V3/V4, als WS.Video 0.11.0 (Schnitt/Export dann 0.12.0). Vorher passt es nicht in den Dezemberplan, und es setzt V1/V2 voraus.
 
 ## 5. Offene Fragen an Andre

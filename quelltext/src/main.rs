@@ -56,6 +56,8 @@ fn main() -> anyhow::Result<()> {
                 Some(Ok(())) => {
                     println!("fertig in {:.1} s", t0.elapsed().as_secs_f64());
                     if let Ok(Some(f)) = ops::write_chapters(&p, &out) { println!("Kapitel: {}", f.display()); }
+                    let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    if let Ok(Some(f)) = ops::write_board(&p, &out, &stem) { println!("Projektkarten: {}", f.display()); }
                     break;
                 }
                 Some(Err(e)) => { anyhow::bail!("Export fehlgeschlagen: {e}"); }

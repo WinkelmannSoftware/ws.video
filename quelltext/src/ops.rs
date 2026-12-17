@@ -401,7 +401,7 @@ pub fn add_preset(p: &mut Project, preset: &str, t: f64) -> Option<u64> {
     let (cw, ch) = (p.width as f64, p.height as f64);
     let k = ch / 1080.0;
     let (kind, shape) = match preset {
-        "note" | "tip" | "step" => (Kind::Text, Shape::Rounded),
+        "note" | "tip" | "step" | "card" => (Kind::Text, Shape::Rounded),
         "curved" => (Kind::Arrow, Shape::Rect),
         "circle" => (Kind::Shape, Shape::Ellipse),
         _ => return None,
@@ -456,6 +456,20 @@ pub fn add_preset(p: &mut Project, preset: &str, t: f64) -> Option<u64> {
             c.y = ((ch - c.h) / 2.0).round();
             c.shadow = true;
         }
+        "card" => {
+            c.name = "Projektkarte".into();
+            c.wb_card = true;
+            c.text = CARD_TEMPLATE.into();
+            c.font_size = (22.0 * k).round().max(8.0);
+            c.w = (cw * 0.24).round().max(220.0);
+            c.x = (40.0 * k).round();
+            c.y = (60.0 * k).round();
+            c.stroke = "#00c853".into();
+            c.fill = "#00000000".into();
+            c.shadow = true;
+            c.duration = 8.0;
+            crate::annot::fit_text_height(c);
+        }
         "curved" => {
             c.name = "Pfeil (gebogen)".into();
             c.curve = -0.22;
@@ -474,6 +488,49 @@ pub fn add_preset(p: &mut Project, preset: &str, t: f64) -> Option<u64> {
         }
     }
     Some(id)
+}
+
+/// Vorlage einer neuen Projektkarte (Format siehe `annot::card_parse`)
+pub const CARD_TEMPLATE: &str = "@Schulung\n# Überschrift\nKurze Notiz zur Karte.\n## Aufgaben\n[x] Erste Aufgabe\n[ ] Zweite Aufgabe\n## Entscheidungen\n[ ] Offene Frage?";
+
+/// Projekt für den Export: Projektkarten mit der Kennzeichnung „Privat“ bleiben draußen.
+pub fn for_export(p: &Project) -> Project {
+    let mut q = p.clone();
+    q.clips.retain(|c| !(c.wb_card && crate::annot::card_parse(&c.text).private()));
+    q
+}
+
+/// Projektkarten für WS Productivity: `<video>.board.json` (maschinenlesbar) und `<video>.board.md` (Aufgabenliste).
+/// Auch private Karten kommen mit (gekennzeichnet), denn die Dateien sind für das Team, nicht für die Zuschauer.
+pub fn write_board(p: &Project, video: &std::path::Path, title: &str) -> anyhow::Result<Option<std::path::PathBuf>> {
+    use crate::annot::{card_parse, CardLine};
+    let mut cards: Vec<&Clip> = p.clips.iter().filter(|c| c.wb_card).collect();
+    if cards.is_empty() { return Ok(None); }
+    cards.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+    let mut js = Vec::new();
+    let mut md = format!("# {}\n\nProjektkarten aus dem Video „{}“.\n", if title.is_empty() { "Board" } else { title }, video.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    for c in cards {
+        let k = card_parse(&c.text);
+        let mut lines = Vec::new();
+        let mut section = String::new();
+        md.push_str(&format!("\n## {} ({})\n", if k.title.is_empty() { "Karte" } else { &k.title }, chapter_time(c.start)));
+        if !k.tags.is_empty() { md.push_str(&format!("\n_{}_\n", k.tags.join(", "))); }
+        md.push('\n');
+        for l in &k.lines {
+            match l {
+                CardLine::Note(t) => { md.push_str(&format!("{t}\n\n")); lines.push(serde_json::json!({"type": "note", "text": t, "section": section})); }
+                CardLine::Section(t) => { if !md.ends_with("\n\n") { md.push('\n'); } md.push_str(&format!("### {t}\n\n")); section = t.clone(); }
+                CardLine::Task(d, t) => { md.push_str(&format!("- [{}] {t}\n", if *d { "x" } else { " " })); lines.push(serde_json::json!({"type": "task", "text": t, "done": d, "section": section})); }
+                CardLine::Bullet(t) => { md.push_str(&format!("- {t}\n")); lines.push(serde_json::json!({"type": "bullet", "text": t, "section": section})); }
+            }
+        }
+        js.push(serde_json::json!({"title": k.title, "tags": k.tags, "private": k.private(), "time_s": (c.start * 1000.0).round() / 1000.0, "time": chapter_time(c.start), "duration_s": c.duration, "items": lines, "author": c.wb_author}));
+    }
+    let doc = serde_json::json!({"format": "ws-board", "format_version": 1, "producer": format!("WS.Video {}", crate::VERSION), "title": title, "video": video.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), "cards": js});
+    let jp = video.with_extension("board.json");
+    std::fs::write(&jp, serde_json::to_string_pretty(&doc)?)?;
+    std::fs::write(video.with_extension("board.md"), md)?;
+    Ok(Some(jp))
 }
 
 /// Lupe: vergrößerter Ausschnitt des Videos `src` um den Punkt (`fx`, `fy`) der Arbeitsfläche, als runde Kopie

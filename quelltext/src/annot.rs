@@ -199,6 +199,167 @@ pub fn hand_shape(cr: &cairo::Context, ellipse: bool, x: f64, y: f64, w: f64, h:
     let _ = cr.stroke();
 }
 
+// ---------------------------------------------------------------------------------------------
+// Projektkarte (Baustein)
+
+/// Inhalt einer Projektkarte. Textformat, Zeile für Zeile:
+/// `# Überschrift`, `@Kennzeichnung` (z. B. `@Privat`), freie Zeilen = Unterzeile bzw. Notiz,
+/// `## Abschnitt`, `[ ] Aufgabe`, `[x] erledigte Aufgabe`, `- Punkt`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Card {
+    pub title: String,
+    pub tags: Vec<String>,
+    pub lines: Vec<CardLine>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum CardLine { Note(String), Section(String), Task(bool, String), Bullet(String) }
+
+pub fn card_parse(text: &str) -> Card {
+    let mut c = Card::default();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() { continue; }
+        if let Some(t) = l.strip_prefix("## ") { c.lines.push(CardLine::Section(t.trim().into())); }
+        else if let Some(t) = l.strip_prefix("# ") { if c.title.is_empty() { c.title = t.trim().into(); } else { c.lines.push(CardLine::Section(t.trim().into())); } }
+        else if let Some(t) = l.strip_prefix('@') { c.tags.extend(t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty())); }
+        else if let Some(t) = l.strip_prefix("[x]").or_else(|| l.strip_prefix("[X]")) { c.lines.push(CardLine::Task(true, t.trim().into())); }
+        else if let Some(t) = l.strip_prefix("[ ]").or_else(|| l.strip_prefix("[]")) { c.lines.push(CardLine::Task(false, t.trim().into())); }
+        else if let Some(t) = l.strip_prefix("- ") { c.lines.push(CardLine::Bullet(t.trim().into())); }
+        else { c.lines.push(CardLine::Note(l.into())); }
+    }
+    c
+}
+
+impl Card {
+    pub fn private(&self) -> bool { self.tags.iter().any(|t| t.eq_ignore_ascii_case("privat") || t.eq_ignore_ascii_case("private")) }
+}
+
+/// Karte zeichnen: links oben (x, y), Breite w, Grundschrift `base` (Pixel). `time` erscheint als Uhr-Chip.
+/// Liefert die Höhe. Mit `draw = false` wird nur gemessen.
+pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: f64, time: &str, accent: (f64, f64, f64), draw: bool) -> f64 {
+    let card = card_parse(text);
+    let pad = base * 1.1;
+    let inner = (w - pad * 2.0).max(10.0);
+    let layout = |s: &str, size: f64, bold: bool, width: f64| {
+        let l = pangocairo::functions::create_layout(cr);
+        let mut fd = gtk::pango::FontDescription::from_string("Inter, Sans");
+        fd.set_absolute_size(size * gtk::pango::SCALE as f64);
+        if bold { fd.set_weight(gtk::pango::Weight::Bold); }
+        l.set_font_description(Some(&fd));
+        l.set_width((width * gtk::pango::SCALE as f64) as i32);
+        l.set_wrap(gtk::pango::WrapMode::WordChar);
+        l.set_text(s);
+        l
+    };
+    // erst messen, dann zeichnen (Hintergrund braucht die Höhe)
+    let mut ops: Vec<(f64, f64, gtk::pango::Layout, (f64, f64, f64), Option<bool>)> = Vec::new();
+    let mut cy = pad;
+    let dark = (0.05, 0.11, 0.16);
+    let dim = (0.27, 0.33, 0.38);
+    // Chips: Uhrzeit und Kennzeichnungen
+    let mut chips: Vec<(f64, f64, gtk::pango::Layout, bool)> = Vec::new();
+    let mut cx = 0.0;
+    let chip_h = base * 1.5;
+    if !time.is_empty() { let l = layout(&format!("◷ {time}"), base * 0.8, true, 1e6); let tw = l.pixel_size().0 as f64; chips.push((cx, tw, l, false)); cx += tw + base * 1.4; }
+    for t in &card.tags { let l = layout(t, base * 0.75, true, 1e6); let tw = l.pixel_size().0 as f64; chips.push((cx, tw, l, true)); cx += tw + base * 1.4; }
+    if !chips.is_empty() { cy += chip_h + base * 0.7; }
+    if !card.title.is_empty() {
+        let l = layout(&card.title, base * 1.55, true, inner);
+        let h = l.pixel_size().1 as f64;
+        ops.push((pad, cy, l, dark, None));
+        cy += h + base * 0.35;
+    }
+    let mut first_section = true;
+    for line in &card.lines {
+        match line {
+            CardLine::Note(t) => { let l = layout(t, base * 0.95, false, inner); let h = l.pixel_size().1 as f64; ops.push((pad, cy, l, dim, None)); cy += h + base * 0.3; }
+            CardLine::Section(t) => {
+                cy += if first_section { base * 0.6 } else { base * 0.9 };
+                first_section = false;
+                let l = layout(t, base * 1.05, true, inner);
+                let h = l.pixel_size().1 as f64;
+                ops.push((pad, cy, l, dark, None));
+                cy += h + base * 0.45;
+            }
+            CardLine::Task(done, t) => {
+                let bx = base * 1.15;
+                let l = layout(t, base * 0.95, false, inner - bx - base * 0.6);
+                let h = (l.pixel_size().1 as f64).max(bx);
+                ops.push((pad + bx + base * 0.6, cy + (h - l.pixel_size().1 as f64) / 2.0, l, dark, Some(*done)));
+                cy += h + base * 0.45;
+            }
+            CardLine::Bullet(t) => {
+                let l = layout(&format!("•  {t}"), base * 0.95, false, inner);
+                let h = l.pixel_size().1 as f64;
+                ops.push((pad, cy, l, dark, None));
+                cy += h + base * 0.3;
+            }
+        }
+    }
+    let total = cy + pad * 0.8;
+    if !draw { return total; }
+    // Karte mit weichem Schatten
+    crate::ui::rounded_rect(cr, x + 2.0, y + base * 0.35, w, total, base * 0.6);
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.28);
+    let _ = cr.fill();
+    crate::ui::rounded_rect(cr, x, y, w, total, base * 0.6);
+    cr.set_source_rgb(1.0, 1.0, 1.0);
+    let _ = cr.fill();
+    // farbiger Streifen oben
+    let _ = cr.save();
+    crate::ui::rounded_rect(cr, x, y, w, total, base * 0.6);
+    cr.clip();
+    cr.rectangle(x, y, w, base * 0.3);
+    cr.set_source_rgb(accent.0, accent.1, accent.2);
+    let _ = cr.fill();
+    let _ = cr.restore();
+    for (chx, tw, l, tag) in &chips {
+        crate::ui::rounded_rect(cr, x + pad + chx, y + pad, tw + base * 0.9, chip_h, chip_h / 2.0);
+        if *tag { cr.set_source_rgb(0.92, 0.89, 1.0); } else { cr.set_source_rgb(0.93, 0.95, 0.96); }
+        let _ = cr.fill();
+        if *tag { cr.set_source_rgb(0.36, 0.25, 0.75); } else { cr.set_source_rgb(dark.0, dark.1, dark.2); }
+        cr.move_to(x + pad + chx + base * 0.45, y + pad + (chip_h - l.pixel_size().1 as f64) / 2.0);
+        pangocairo::functions::show_layout(cr, l);
+    }
+    for (lx, ly, l, col, task) in &ops {
+        if let Some(done) = task {
+            let bx = base * 1.15;
+            let (bxx, byy) = (x + pad, y + ly + (l.pixel_size().1 as f64 - bx) / 2.0);
+            crate::ui::rounded_rect(cr, bxx, byy, bx, bx, bx * 0.22);
+            if *done {
+                cr.set_source_rgb(0.0, 0.78, 0.42);
+                let _ = cr.fill();
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.set_line_width((bx * 0.14).max(1.5));
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.move_to(bxx + bx * 0.24, byy + bx * 0.52);
+                cr.line_to(bxx + bx * 0.43, byy + bx * 0.72);
+                cr.line_to(bxx + bx * 0.78, byy + bx * 0.3);
+                let _ = cr.stroke();
+            } else {
+                cr.set_source_rgb(0.55, 0.6, 0.65);
+                cr.set_line_width((bx * 0.09).max(1.2));
+                let _ = cr.stroke();
+            }
+        }
+        cr.set_source_rgb(col.0, col.1, col.2);
+        cr.move_to(x + lx, y + ly);
+        pangocairo::functions::show_layout(cr, l);
+    }
+    total
+}
+
+/// Höhe einer Karte für eine Breite messen
+pub fn card_height(text: &str, w: f64, base: f64) -> f64 {
+    let Ok(surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4) else { return base * 6.0 };
+    let Ok(cr) = cairo::Context::new(&surf) else { return base * 6.0 };
+    draw_card(&cr, text, 0.0, 0.0, w, base, "00:00", (0.0, 0.0, 0.0), false)
+}
+
+/// Zeitangabe mm:ss für die Karte
+pub fn card_time(t: f64) -> String { let s = t.max(0.0).round() as u64; format!("{:02}:{:02}", s / 60, s % 60) }
+
 fn draw_arrow(cr: &cairo::Context, c: &Clip, pad: f64, fill_only_path: bool) {
     let (a, b) = arrow_points(c, pad);
     if c.curve != 0.0 || c.hand {
@@ -260,6 +421,16 @@ fn text_layout(cr: &cairo::Context, c: &Clip, colors: bool) -> gtk::pango::Layou
 /// Textfelder wachsen in der Höhe mit, damit kein Text abgeschnitten wird.
 pub fn fit_text_height(c: &mut Clip) -> bool {
     if c.kind != Kind::Text { return false; }
+    if c.wb_card {
+        let need = card_height(&c.text, c.w, c.font_size.max(6.0)).ceil();
+        if (need - c.h).abs() > 0.5 {
+            let d = need - c.h;
+            c.h = need;
+            for a in c.anims.iter_mut() { a.h += d; }
+            return true;
+        }
+        return false;
+    }
     let Ok(surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4) else { return false };
     let Ok(cr) = cairo::Context::new(&surf) else { return false };
     let (_, lh) = text_layout(&cr, c, false).pixel_size();
@@ -278,8 +449,8 @@ pub fn render(c: &Clip) -> Option<Rendered> {
     let bulge = if c.kind == Kind::Arrow { c.curve.abs() * (c.w * c.w + c.h * c.h).sqrt() / 2.0 + c.stroke_w * 2.0 } else if c.hand { c.stroke_w * 2.0 + c.w.min(c.h) * 0.06 } else { 0.0 };
     let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 } + bulge.ceil();
     let key = format!(
-        "v7|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
-        c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
+        "v8|{}|{}|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
+        c.wb_card, if c.wb_card { card_time(c.start) } else { String::new() }, c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
     );
     let path = cache_dir().join(format!("a{:016x}.png", hash_str(&key)));
     let rendered = Rendered { path: path.to_string_lossy().to_string(), pad };
@@ -292,6 +463,10 @@ pub fn render(c: &Clip) -> Option<Rendered> {
         let stroke = parse_color(&c.stroke);
         let col = parse_color(&c.color);
         match c.kind {
+            Kind::Text if c.wb_card => {
+                let a = parse_color(if c.stroke.is_empty() { "#00c853" } else { &c.stroke });
+                draw_card(&cr, &c.text, pad, pad, c.w, c.font_size.max(6.0), &card_time(c.start), (a.0, a.1, a.2), true);
+            }
             Kind::Shape if c.hand => {
                 let ell = c.shape == Shape::Ellipse;
                 if c.shadow {

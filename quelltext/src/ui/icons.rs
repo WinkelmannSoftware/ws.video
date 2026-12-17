@@ -169,6 +169,7 @@ pub fn draw(cr: &cairo::Context, name: &str, s: f64, col: (f64, f64, f64, f64)) 
         "laser" => { cr.arc(10.0, 10.0, 3.0, 0.0, 2.0 * PI); let _ = cr.fill(); cr.arc(10.0, 10.0, 6.5, 0.0, 2.0 * PI); let _ = cr.stroke(); }
         "number" => { cr.arc(10.0, 10.0, 7.0, 0.0, 2.0 * PI); let _ = cr.stroke(); line(&[(8.2, 7.6), (10.4, 5.8), (10.4, 14.4)]); let _ = cr.stroke(); }
         "symbol" => { line(&[(10.0, 3.0), (17.5, 16.0), (2.5, 16.0)]); cr.close_path(); let _ = cr.stroke(); line(&[(10.0, 8.0), (10.0, 11.6)]); let _ = cr.stroke(); cr.arc(10.0, 13.8, 1.0, 0.0, 2.0 * PI); let _ = cr.fill(); }
+        "card" => { crate::ui::rounded_rect(cr, 3.0, 3.0, 14.0, 14.0, 2.5); let _ = cr.stroke(); line(&[(6.0, 7.0), (14.0, 7.0)]); let _ = cr.stroke(); line(&[(6.0, 10.5), (7.5, 12.0), (9.5, 9.5)]); line(&[(11.0, 11.0), (14.0, 11.0)]); line(&[(6.0, 14.2), (14.0, 14.2)]); let _ = cr.stroke(); }
         "side" => { line(&[(3.0, 7.0), (17.0, 7.0)]); line(&[(13.5, 3.5), (17.0, 7.0), (13.5, 10.5)]); line(&[(17.0, 13.0), (3.0, 13.0)]); line(&[(6.5, 9.5), (3.0, 13.0), (6.5, 16.5)]); let _ = cr.stroke(); }
         "blur" => { for (i, y) in [5.0, 8.3, 11.6, 15.0].iter().enumerate() { for (j, x) in [5.0, 8.3, 11.6, 15.0].iter().enumerate() { if (i + j) % 2 == 0 { cr.rectangle(x - 1.4, y - 1.4, 2.8, 2.8); } } } let _ = cr.fill(); }
         "screen" => { super::rounded_rect(cr, 2.5, 4.0, 15.0, 10.0, 1.5); let _ = cr.stroke(); line(&[(7.0, 17.0), (13.0, 17.0)]); line(&[(10.0, 14.0), (10.0, 17.0)]); let _ = cr.stroke(); }

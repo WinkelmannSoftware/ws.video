@@ -106,3 +106,9 @@ Zusätzliche, freiwillige Felder in `whiteboard.v1.jsonl`, die WS.Video liest un
 - `style: "hand"` (Pfeil, Rechteck, Ellipse): wie von Hand gezeichnet.
 - `font: "hand"` (Text): Handschrift (Notizzettel).
 - `author` (alle Objekte): wer die Markierung gesetzt hat. Ein Zeiger (`type: "pointer"`) mit `author` bekommt in WS.Video ein Namensschild.
+
+### Projektkarte (ab 0.14.0)
+
+`{"op":"add","id":"w8","type":"card","rect":[0.05,0.1,0.24,0.3],"size":0.02,"color":"#00c853","text":"@Schulung\n# Titel\nNotiz\n## Aufgaben\n[x] erledigt\n[ ] offen"}`
+
+`text` im Kartenformat: `# Überschrift`, `@Kennzeichnung` (`@Privat` = nicht im fertigen Video), freie Zeile = Notiz, `## Abschnitt`, `[ ]`/`[x]` Aufgabe, `- Punkt`. Abhaken während der Aufnahme schreibt `update` mit neuem `text`. `size` ist die Grundschrift als Anteil der Monitorhöhe, `color` der Streifen oben.

@@ -62,6 +62,11 @@ pub fn open(ed: &Rc<Editor>) {
     cb_ch.set_active(n_ch > 0);
     cb_ch.set_visible(n_ch > 0);
     grid.attach(&cb_ch, 0, 4, 2, 1);
+    let n_cards = project.clips.iter().filter(|c| c.wb_card).count();
+    let cb_board = gtk::CheckButton::with_label(&format!("Projektkarten für WS Productivity ausgeben ({n_cards}, als .board.json und .board.md)"));
+    cb_board.set_active(n_cards > 0);
+    cb_board.set_visible(n_cards > 0);
+    grid.attach(&cb_board, 0, 5, 2, 1);
 
     let info = label("", "ws-dim ws-small");
     info.set_wrap(true);
@@ -138,12 +143,14 @@ pub fn open(ed: &Rc<Editor>) {
         let (dlg2, app2) = (dlg.clone(), app.clone());
         let widgets = (dd_size.clone(), dd_codec.clone(), dd_quality.clone(), cb_gpu.clone(), b_start.clone(), b_close.clone(), b_folder.clone(), progress.clone(), status.clone());
         let cb_ch = cb_ch.clone();
+        let cb_board = cb_board.clone();
         b_start.connect_clicked(move |_| {
             let (dd_size, dd_codec, dd_quality, cb_gpu, b_start, b_close, b_folder, progress, status) = widgets.clone();
             let h = hs[(dd_size.selected() as usize).min(hs.len() - 1)].0;
             let codec = CODECS[dd_codec.selected().min(2) as usize];
             let (quality, hardware) = (dd_quality.selected(), cb_gpu.is_active());
             let stem = proj_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Video".into());
+            let stem2 = stem.clone();
             let fd = gtk::FileDialog::builder().title("Video speichern").initial_name(format!("{stem}.mp4")).build();
             let mut dir = { let s = app2.settings.borrow(); if s.export_dir.is_empty() { crate::settings::videos_dir() } else { std::path::PathBuf::from(&s.export_dir) } };
             // Schulungsaufnahme: fertige Videos liegen beim Paket unter exports/
@@ -152,6 +159,7 @@ pub fn open(ed: &Rc<Editor>) {
                 if std::fs::create_dir_all(&d).is_ok() { dir = d; }
             }
             let with_ch = cb_ch.is_active() && cb_ch.is_visible();
+            let with_board = cb_board.is_active() && cb_board.is_visible();
             fd.set_initial_folder(Some(&gio::File::for_path(dir)));
             let filter = gtk::FileFilter::new();
             filter.set_name(Some("Video (MP4, MKV)"));
@@ -219,6 +227,14 @@ pub fn open(ed: &Rc<Editor>) {
                                     Err(e) => format!(" Kapitel konnten nicht geschrieben werden: {e}"),
                                 }
                             } else { String::new() };
+                            let bd = if with_board {
+                                match crate::ops::write_board(&project, std::path::Path::new(&opts.path), &stem2) {
+                                    Ok(Some(f)) => format!(" Projektkarten: {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                                    Ok(None) => String::new(),
+                                    Err(e) => format!(" Projektkarten konnten nicht geschrieben werden: {e}"),
+                                }
+                            } else { String::new() };
+                            let ch = format!("{ch}{bd}");
                             status.set_text(&format!("Fertig in {}: {} ({:.1} MB).{ch}", crate::model::format_dur(t0.elapsed().as_secs_f64()), opts.path, size));
                             b_folder.set_visible(true);
                             b_close.set_label("Schließen");

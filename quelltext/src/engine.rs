@@ -1549,6 +1549,9 @@ impl ExportJob {
         let duration = p.duration();
         if duration <= 0.0 { anyhow::bail!("Das Projekt ist leer."); }
         let scale = o.height as f64 / p.height.max(1) as f64;
+        // private Projektkarten nicht ausgeben
+        let filtered = crate::ops::for_export(p);
+        let p = &filtered;
         let mut builder = Builder::new(p, scale);
         builder.sync(p);
         builder.timeline.commit_sync();

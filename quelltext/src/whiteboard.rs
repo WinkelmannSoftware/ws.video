@@ -251,6 +251,11 @@ pub fn draw_object(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
             let _ = cr.stroke();
             text_at(cr, &fs(st, "label"), p.0 * w, p.1 * h, d * 0.55, (1.0, 1.0, 1.0, 1.0), true);
         }
+        "card" => {
+            let Some(r) = f4(st, "rect") else { return };
+            let a = col(&{ let c = fs(st, "color"); if c.is_empty() { "#00c853".into() } else { c } });
+            crate::annot::draw_card(cr, &fs(st, "text"), r[0] * w, r[1] * h, r[2] * w, fnum(st, "size", 0.02) * h, "", (a.0, a.1, a.2), true);
+        }
         "text" => {
             let p = f4(st, "rect").map(|r| (r[0], r[1])).or_else(|| f2(st, "pos")).unwrap_or((0.1, 0.1));
             let size = fnum(st, "size", 0.03) * h;
@@ -372,7 +377,7 @@ impl Board {
         line.insert("op".into(), json!("add"));
         for (k, v) in &st { line.insert(k.clone(), v.clone()); }
         emit(&Value::Object(line));
-        let is_pointer = st.get("type").and_then(|t| t.as_str()) == Some("pointer");
+        let is_pointer = matches!(st.get("type").and_then(|t| t.as_str()), Some("pointer") | Some("card"));
         self.objects.borrow_mut().push((id.clone(), Value::Object(st)));
         self.area.queue_draw();
         // automatisch ausblenden (nicht für den Zeiger, der verschwindet ohnehin)
@@ -511,10 +516,13 @@ pub fn run(args: &[String]) -> i32 {
     let css = gtk::CssProvider::new();
     css.load_from_data(".wb-canvas, .wb-canvas > * { background: transparent; }
         .wb-bar { background: rgba(6,21,29,0.94); border-radius: 12px; border: 1px solid rgba(0,230,118,0.35); padding: 6px 4px; }
-        .wb-bar button { min-width: 30px; min-height: 30px; padding: 3px; border-radius: 8px; background: transparent; color: #f5f8fa; border: none; box-shadow: none; }
+        .wb-bar button { min-width: 28px; min-height: 26px; padding: 2px; border-radius: 8px; background: transparent; color: #f5f8fa; border: none; box-shadow: none; }
         .wb-bar button:hover { background: rgba(255,255,255,0.08); }
         .wb-bar button:checked { background: #00e676; color: #041318; }
         .wb-bar .wb-on:checked { background: #ff3d3d; color: #ffffff; }
+        popover .wb-head { font-weight: 700; color: #f5f8fa; }
+        popover .wb-dim { color: rgba(245,248,250,0.65); }
+        popover .wb-primary { background: #00c853; color: #041318; font-weight: 700; }
         .wb-grip { color: rgba(245,248,250,0.5); }
         .wb-sep { background: rgba(255,255,255,0.12); min-height: 1px; margin: 4px 6px; }
         popover contents { background: #06151d; color: #f5f8fa; }");
@@ -601,6 +609,10 @@ pub fn run(args: &[String]) -> i32 {
     width_btn.set_tooltip_text(Some("Strichstärke (dünn, mittel, dick)"));
     col.append(&width_btn);
     col.append(&sep());
+    let card_btn = gtk::MenuButton::new();
+    card_btn.set_child(Some(&crate::ui::icons::widget("card", 18)));
+    card_btn.set_tooltip_text(Some("Projektkarte (Überschrift, Notiz, Aufgaben)"));
+    col.append(&card_btn);
     let undo_btn = gtk::Button::new();
     undo_btn.set_child(Some(&crate::ui::icons::widget("undo", 18)));
     undo_btn.set_tooltip_text(Some("Letzte Markierung entfernen (Strg+Z)"));
@@ -725,6 +737,179 @@ pub fn run(args: &[String]) -> i32 {
         }
         sym_pop.set_child(Some(&flow));
         sym_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+    }
+    // Projektkarte: Überschrift, Kennzeichnung, Aufgaben zum Abhaken, Abschnitte und Notizen
+    {
+        #[derive(Default)]
+        struct CardEdit { id: Option<String>, title: String, private: bool, lines: Vec<String> }
+        let ce = Rc::new(RefCell::new(CardEdit { title: "Überschrift".into(), ..Default::default() }));
+        let pop = gtk::Popover::new();
+        pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        bx.set_margin_top(10); bx.set_margin_bottom(10); bx.set_margin_start(10); bx.set_margin_end(10);
+        bx.set_size_request(300, -1);
+        let head = gtk::Label::new(Some("Projektkarte"));
+        head.add_css_class("wb-head");
+        head.set_halign(gtk::Align::Start);
+        bx.append(&head);
+        let e_title = gtk::Entry::new();
+        e_title.set_placeholder_text(Some("Überschrift"));
+        bx.append(&e_title);
+        let cb_priv = gtk::CheckButton::with_label("Privat (nur für den Schnitt, nicht im fertigen Video)");
+        bx.append(&cb_priv);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        bx.append(&list);
+        let e_new = gtk::Entry::new();
+        e_new.set_placeholder_text(Some("Neuer Eintrag, Enter = Aufgabe"));
+        bx.append(&e_new);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let b_task = gtk::Button::with_label("To-do");
+        let b_sec = gtk::Button::with_label("Überschrift");
+        let b_note = gtk::Button::with_label("Notiz");
+        row.append(&b_task); row.append(&b_sec); row.append(&b_note);
+        bx.append(&row);
+        let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let b_new = gtk::Button::with_label("+ Neue Projektkarte");
+        b_new.add_css_class("wb-primary");
+        let b_hide = gtk::Button::with_label("Ausblenden");
+        row2.append(&b_new); row2.append(&b_hide);
+        bx.append(&row2);
+        pop.set_child(Some(&bx));
+        card_btn.set_popover(Some(&pop));
+
+        // Text der Karte im Kartenformat und an die Zeichenebene geben
+        let publish: Rc<dyn Fn()> = {
+            let (bd, ce) = (Rc::downgrade(&board), ce.clone());
+            Rc::new(move || {
+                let Some(b) = bd.upgrade() else { return };
+                let mut c = ce.borrow_mut();
+                let mut text = String::new();
+                if c.private { text.push_str("@Privat\n"); }
+                if !c.title.trim().is_empty() { text.push_str(&format!("# {}\n", c.title.trim())); }
+                for l in &c.lines { text.push_str(l); text.push('\n'); }
+                let (sw, sh) = b.size();
+                let (wf, size) = (0.24, 0.02);
+                let hpx = crate::annot::card_height(&text, wf * sw, size * sh);
+                let x = if b.opts.borrow().right { 1.0 - wf - 0.05 } else { 0.05 };
+                let r5 = |v: f64| (v * 100000.0).round() / 100000.0;
+                match c.id.clone() {
+                    Some(id) => {
+                        let mut m = Map::new();
+                        m.insert("text".into(), json!(text));
+                        let old = b.objects.borrow().iter().find(|o| o.0 == id).and_then(|o| f4(&o.1, "rect"));
+                        if let Some(r) = old { m.insert("rect".into(), json!([r[0], r[1], r[2], r5(hpx / sh)])); }
+                        b.update(&id, m);
+                    }
+                    None => {
+                        let mut m = Map::new();
+                        m.insert("type".into(), json!("card"));
+                        m.insert("rect".into(), json!([r5(x), 0.1, wf, r5(hpx / sh)]));
+                        m.insert("text".into(), json!(text));
+                        m.insert("size".into(), json!(size));
+                        m.insert("color".into(), json!("#00c853"));
+                        c.id = Some(b.add(m));
+                    }
+                }
+            })
+        };
+        // Liste der Einträge neu aufbauen
+        let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+        {
+            let (list, ce, publish, rb) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone());
+            let f: Rc<dyn Fn()> = Rc::new(move || {
+                while let Some(ch) = list.first_child() { list.remove(&ch); }
+                let lines = ce.borrow().lines.clone();
+                for (i, l) in lines.iter().enumerate() {
+                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                    let task = l.strip_prefix("[x] ").map(|t| (true, t)).or_else(|| l.strip_prefix("[ ] ").map(|t| (false, t)));
+                    match task {
+                        Some((done, t)) => {
+                            let cb = gtk::CheckButton::with_label(t);
+                            cb.set_active(done);
+                            cb.set_hexpand(true);
+                            let (ce, publish) = (ce.clone(), publish.clone());
+                            let t = t.to_string();
+                            cb.connect_toggled(move |cb| {
+                                if let Some(x) = ce.borrow_mut().lines.get_mut(i) { *x = format!("{} {t}", if cb.is_active() { "[x]" } else { "[ ]" }); }
+                                publish();
+                            });
+                            r.append(&cb);
+                        }
+                        None => {
+                            let lab = gtk::Label::new(Some(l.trim_start_matches("## ")));
+                            lab.set_xalign(0.0);
+                            lab.set_hexpand(true);
+                            lab.set_wrap(true);
+                            if l.starts_with("## ") { lab.add_css_class("wb-head"); } else { lab.add_css_class("wb-dim"); }
+                            r.append(&lab);
+                        }
+                    }
+                    let del = gtk::Button::with_label("✕");
+                    del.add_css_class("flat");
+                    del.set_tooltip_text(Some("Eintrag entfernen"));
+                    let (ce, publish, rb) = (ce.clone(), publish.clone(), rb.clone());
+                    del.connect_clicked(move |_| {
+                        { let mut c = ce.borrow_mut(); if i < c.lines.len() { c.lines.remove(i); } }
+                        publish();
+                        let f = rb.borrow().clone();
+                        if let Some(f) = f { glib::idle_add_local_once(move || f()); }
+                    });
+                    r.append(&del);
+                    list.append(&r);
+                }
+            });
+            *rebuild.borrow_mut() = Some(f);
+        }
+        let add_line = {
+            let (ce, publish, rebuild, e_new) = (ce.clone(), publish.clone(), rebuild.clone(), e_new.clone());
+            Rc::new(move |kind: &str| {
+                let t = e_new.text().trim().to_string();
+                if t.is_empty() { return; }
+                ce.borrow_mut().lines.push(match kind { "sec" => format!("## {t}"), "note" => t, _ => format!("[ ] {t}") });
+                e_new.set_text("");
+                publish();
+                if let Some(f) = rebuild.borrow().clone() { f(); }
+            })
+        };
+        { let a = add_line.clone(); e_new.connect_activate(move |_| a("task")); }
+        { let a = add_line.clone(); b_task.connect_clicked(move |_| a("task")); }
+        { let a = add_line.clone(); b_sec.connect_clicked(move |_| a("sec")); }
+        { let a = add_line.clone(); b_note.connect_clicked(move |_| a("note")); }
+        { let (ce, publish) = (ce.clone(), publish.clone()); e_title.connect_activate(move |e| { ce.borrow_mut().title = e.text().to_string(); publish(); }); }
+        { let (ce, publish) = (ce.clone(), publish.clone()); cb_priv.connect_toggled(move |cb| { ce.borrow_mut().private = cb.is_active(); publish(); }); }
+        {
+            // neue Karte: die bisherige bleibt stehen
+            let (ce, rebuild, e_title, cb_priv) = (ce.clone(), rebuild.clone(), e_title.clone(), cb_priv.clone());
+            b_new.connect_clicked(move |_| {
+                *ce.borrow_mut() = CardEdit { title: "Überschrift".into(), ..Default::default() };
+                e_title.set_text("");
+                cb_priv.set_active(false);
+                if let Some(f) = rebuild.borrow().clone() { f(); }
+                e_title.grab_focus();
+            });
+        }
+        {
+            let (ce, bd) = (ce.clone(), Rc::downgrade(&board));
+            b_hide.connect_clicked(move |_| { let id = ce.borrow_mut().id.take(); if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); } });
+        }
+        {
+            // beim Öffnen: Tastatur für die Eingabefelder, Karte erscheint sofort
+            let (bd, ce2, publish2, e_title2) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
+            pop.connect_show(move |_| {
+                let (ce, publish, e_title) = (&ce2, &publish2, &e_title2);
+                if let Some(b) = bd.upgrade() { if ls::available() { ls::keyboard(wptr(&b.bar), ls::KB_EXCLUSIVE); } }
+                let t = e_title.text().to_string();
+                if !t.trim().is_empty() { ce.borrow_mut().title = t; }
+                if ce.borrow().id.is_none() { publish(); }
+            });
+            let (bd, ce, publish, e_title) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
+            pop.connect_closed(move |_| {
+                if let Some(b) = bd.upgrade() { if ls::available() { ls::keyboard(wptr(&b.bar), ls::KB_NONE); } }
+                // Überschrift auch ohne Enter übernehmen
+                let t = e_title.text().to_string();
+                if !t.trim().is_empty() && t != ce.borrow().title { ce.borrow_mut().title = t; publish(); }
+            });
+        }
     }
     for (t, b) in &tool_btns {
         let bd = Rc::downgrade(&board);
@@ -988,6 +1173,7 @@ pub fn run(args: &[String]) -> i32 {
                         b.add(m(json!({"type": "marker", "pos": [0.52, 0.35], "label": "1", "color": "#00e676", "size": 0.05})));
                         b.add(m(json!({"type": "icon", "icon": "ws-warning", "pos": [0.7, 0.25], "size": 0.07})));
                         b.add(m(json!({"type": "text", "pos": [0.55, 0.5], "text": "Hier klicken", "size": 0.03, "color": "#ffffff", "fill": "#000000aa"})));
+                        b.add(m(json!({"type": "card", "rect": [0.05, 0.1, 0.24, 0.3], "size": 0.02, "color": "#00c853", "text": "@Schulung\n# Seitenzahlen einfügen\nFußzeile beim Schnitt vergrößern.\n## Aufgaben\n[x] Position prüfen\n[ ] Pfeile ausrichten\n[ ] Clip kürzen"})));
                         b.add(m(json!({"type": "pen", "points": [[0.2, 0.7], [0.25, 0.66], [0.3, 0.7], [0.35, 0.66]], "color": "#3db8ff", "width": b.width()})));
                     }
                     _ => {}

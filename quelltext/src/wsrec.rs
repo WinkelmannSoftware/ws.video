@@ -316,6 +316,25 @@ pub fn clip_from_state(st: &Value, w: f64, h: f64, sym_dir: &Path) -> Option<Cli
             c.stroke_w = width_px(st, h);
             c.hand = s(st, "style").as_deref() == Some("hand");
         }
+        "card" => {
+            // Projektkarte (Baustein): Inhalt im Kartenformat, Rechteck, Grundschrift als Anteil der Höhe
+            let r = quad(st, "rect").or_else(|| pt(st, "pos").map(|p| [p.0, p.1, 0.24, 0.3]))?;
+            c.kind = Kind::Text;
+            c.wb_card = true;
+            c.text = s(st, "text").unwrap_or_default();
+            let title = crate::annot::card_parse(&c.text).title;
+            c.name = if title.is_empty() { "Projektkarte".into() } else { format!("Projektkarte: {title}") };
+            c.font_size = (num(st, "size").unwrap_or(0.02) * h).max(8.0).round();
+            c.stroke = s(st, "color").unwrap_or_else(|| "#00c853".into());
+            c.fill = "#00000000".into();
+            c.shape = Shape::Rounded;
+            c.shadow = true;
+            c.x = r[0] * w;
+            c.y = r[1] * h;
+            c.w = (r[2] * w).max(120.0);
+            c.h = (r[3] * h).max(40.0);
+            crate::annot::fit_text_height(&mut c);
+        }
         "text" => {
             c.kind = Kind::Text;
             c.name = "Whiteboard: Text".into();
@@ -450,6 +469,13 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
             if c.shape == Shape::Rounded { m.insert("radius".into(), json!(round5(c.radius))); }
             m.insert("width".into(), width);
             if c.hand { m.insert("style".into(), json!("hand")); }
+        }
+        Kind::Text if c.wb_card => {
+            m.insert("type".into(), json!("card"));
+            m.insert("rect".into(), json!([round5(x), round5(y), round5(cw), round5(ch)]));
+            m.insert("text".into(), json!(c.text));
+            m.insert("size".into(), n5(c.font_size / h));
+            m.insert("color".into(), json!(c.stroke));
         }
         Kind::Text if c.wb_marker => {
             m.insert("type".into(), json!("marker"));
@@ -1118,6 +1144,16 @@ mod tests {
     }
 
     #[test]
+    fn karte_lesen() {
+        use crate::annot::{card_parse, CardLine};
+        let c = card_parse("@Privat, Schulung\n# Titel\nNotiz\n## Aufgaben\n[x] A\n[ ] B\n- Punkt");
+        assert_eq!(c.title, "Titel");
+        assert_eq!(c.tags, vec!["Privat", "Schulung"]);
+        assert!(c.private());
+        assert_eq!(c.lines, vec![CardLine::Note("Notiz".into()), CardLine::Section("Aufgaben".into()), CardLine::Task(true, "A".into()), CardLine::Task(false, "B".into()), CardLine::Bullet("Punkt".into())]);
+    }
+
+    #[test]
     fn zeiger_mit_namen() {
         let lines: Vec<Value> = [
             r##"{"t":1000,"op":"add","id":"z","type":"pointer","pos":[0.5,0.5],"color":"#00a86b","author":"Jana"}"##,
@@ -1147,7 +1183,7 @@ mod tests {
         let t = p.add_track("Bildschirm");
         let vid = p.new_id();
         p.clips.push(Clip { id: vid, track: t, kind: Kind::Video, name: "Bildschirm".into(), path: std::env::var("WS_TEST_VIDEO").unwrap_or_default(), start: 0.0, duration: 12.0, media_duration: 12.0, has_video: true, src_w: 1280, src_h: 720, x: 0.0, y: 0.0, w: 1280.0, h: 720.0, ..Default::default() });
-        for pre in ["note", "curved", "circle", "step", "tip"] { assert!(crate::ops::add_preset(&mut p, pre, 1.0).is_some(), "{pre}"); }
+        for pre in ["card", "note", "curved", "circle", "step", "tip"] { assert!(crate::ops::add_preset(&mut p, pre, 1.0).is_some(), "{pre}"); }
         let lens = crate::ops::add_magnifier(&mut p, vid, 400.0, 300.0, 1.0).unwrap();
         let l = p.clip(lens).unwrap();
         assert_eq!(l.shape, Shape::Ellipse);
@@ -1168,6 +1204,31 @@ mod tests {
         let st = state_from_clip(note, 1280.0, 720.0, "").unwrap();
         assert_eq!(st["font"], json!("hand"));
         assert_eq!(clip_from_state(&Value::Object(st), 1280.0, 720.0, Path::new("/tmp")).unwrap().font, crate::fonts::HAND);
+        // Projektkarte: Höhe passt zum Inhalt, Format bleibt erhalten, „Privat“ fehlt im Export
+        let card = p.clips.iter().find(|c| c.wb_card).unwrap().clone();
+        assert!(card.h > 100.0);
+        let st = state_from_clip(&card, 1280.0, 720.0, "").unwrap();
+        assert_eq!(st["type"], json!("card"));
+        let back = clip_from_state(&Value::Object(st), 1280.0, 720.0, Path::new("/tmp")).unwrap();
+        assert!(back.wb_card && back.text == card.text);
+        assert_eq!(crate::ops::for_export(&p).clips.len(), p.clips.len());
+        let mut priv_card = card.clone();
+        priv_card.id = p.new_id();
+        priv_card.text = format!("@Privat\n{}", card.text);
+        priv_card.start = 5.0;
+        p.clips.push(priv_card);
+        assert_eq!(crate::ops::for_export(&p).clips.len(), p.clips.len() - 1);
+        let dir = std::env::temp_dir().join(format!("wsrec-board-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = crate::ops::write_board(&p, &dir.join("schulung.mp4"), "Schulung").unwrap().unwrap();
+        let b: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+        assert_eq!(b["cards"].as_array().unwrap().len(), 2);
+        assert_eq!(b["cards"][0]["items"][1], json!({"type": "task", "text": "Erste Aufgabe", "done": true, "section": "Aufgaben"}));
+        assert_eq!(b["cards"][1]["private"], json!(true));
+        let md = std::fs::read_to_string(dir.join("schulung.board.md")).unwrap();
+        assert!(md.contains("- [x] Erste Aufgabe") && md.contains("- [ ] Zweite Aufgabe") && md.contains("### Entscheidungen"));
+        let _ = std::fs::remove_dir_all(&dir);
+        p.clips.pop();
         if let Ok(out) = std::env::var("WS_TEST_OUT") { p.save(Path::new(&out)).unwrap(); }
     }
 

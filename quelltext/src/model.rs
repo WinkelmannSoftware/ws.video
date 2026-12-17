@@ -313,6 +313,9 @@ pub struct Clip {
     /// SOP-Symbol (ID wie `ws-warning`): Bild-Clip, der ein Symbol des Whiteboards darstellt
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wb_icon: String,
+    /// Text als Projektkarte (Baustein): `text` im Kartenformat, siehe `annot::card_parse`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wb_card: bool,
     /// Whiteboard: wer die Markierung gesetzt hat (bei gemeinsamer Bearbeitung in WS Remote)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wb_author: String,
@@ -395,6 +398,7 @@ impl Default for Clip {
             wb_id: String::new(),
             wb_marker: false,
             wb_icon: String::new(),
+            wb_card: false,
             wb_author: String::new(),
             curve: 0.0,
             hand: false,

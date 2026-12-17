@@ -202,7 +202,7 @@ impl Editor {
         pre_title.set_margin_top(10);
         ann_page.append(&pre_title);
         let mut pre_btns = Vec::new();
-        for (icon, name, preset) in [("text", "Notizzettel (Handschrift)", "note"), ("arrow", "Pfeil, gebogen", "curved"), ("ellipse", "Kreis, handgezeichnet", "circle"), ("number", "Schrittnummer", "step"), ("text", "Hinweis-Banner", "tip"), ("zoom", "Lupe (Stelle vergrößern)", "lupe")] {
+        for (icon, name, preset) in [("card", "Projektkarte (Aufgaben, Notizen)", "card"), ("text", "Notizzettel (Handschrift)", "note"), ("arrow", "Pfeil, gebogen", "curved"), ("ellipse", "Kreis, handgezeichnet", "circle"), ("number", "Schrittnummer", "step"), ("text", "Hinweis-Banner", "tip"), ("zoom", "Lupe (Stelle vergrößern)", "lupe")] {
             let b = gtk::Button::new();
             let h = hbox(10);
             h.append(&icons::widget(icon, 20));

@@ -99,7 +99,7 @@ pub fn package_dir(path: &Path) -> Option<PathBuf> {
     let s = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
     let v: Value = serde_json::from_str(&s).ok()?;
     let fmt = v.get("format").and_then(|f| f.as_str()).unwrap_or_default();
-    if fmt.eq_ignore_ascii_case("wsrec") { Some(dir) } else { None }
+    if fmt.eq_ignore_ascii_case("wsrec") { Some(std::fs::canonicalize(&dir).unwrap_or(dir)) } else { None }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -513,6 +513,37 @@ pub fn cursor_from_events(events: &[Value], tm: &TimeMap, monitor: &str, w: u32,
     cd
 }
 
+/// Ereignisse der Art `marker` (bzw. `mark`, `note`) als Marken. `cut: true` oder `kind: "cut"` = Hinweis für den Schnitt.
+pub fn marks_from_events(events: &[Value], tm: &TimeMap, shift: f64) -> Vec<crate::model::Mark> {
+    let mut v = Vec::new();
+    for e in events {
+        if !matches!(kind_of(e).as_str(), "marker" | "mark" | "note") { continue; }
+        let Some(t) = num(e, "t") else { continue };
+        let label = s(e, "label").or_else(|| s(e, "text")).unwrap_or_default();
+        let cut = e.get("cut").and_then(|x| x.as_bool()).unwrap_or(false) || s(e, "kind").as_deref() == Some("cut");
+        v.push(crate::model::Mark { t: crate::ops::snap_frame(tm.to_video(t) + shift, 1000), label: if label.is_empty() { "Marke".into() } else { label }, cut });
+    }
+    v.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap());
+    v
+}
+
+/// Behaltene Abschnitte der Aufnahme (ms Aufnahmezeit) in der Reihenfolge des Projekts.
+/// Leer, wenn das Bildschirmvideo am Stück und vollständig verwendet wird.
+pub fn kept_ranges(p: &Project, link: &Link) -> Vec<[f64; 2]> {
+    let mut screens: Vec<&Clip> = p.clips.iter().filter(|c| c.kind == Kind::Video && !link.screen.is_empty() && c.path == link.screen).collect();
+    screens.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+    let whole = screens.len() == 1 && screens[0].inpoint < 0.01 && (screens[0].media_duration <= 0.0 || screens[0].duration >= screens[0].media_duration - 0.05);
+    if screens.is_empty() || whole { return Vec::new(); }
+    let mut v: Vec<[f64; 2]> = Vec::new();
+    for c in screens {
+        let a = link.time.to_rec(c.inpoint).round();
+        let b = link.time.to_rec(c.inpoint + c.duration).round();
+        if let Some(last) = v.last_mut() { if (last[1] - a).abs() <= 1.0 { last[1] = b; continue; } }
+        v.push([a, b]);
+    }
+    v
+}
+
 // ---------------------------------------------------------------------------------------------
 // Versionen unter edits/
 
@@ -526,6 +557,13 @@ pub struct EditVersion {
     pub parent_sha256: String,
     pub created: String,
     pub producer: String,
+    /// Schnitt dieser Version: behaltene Abschnitte der Aufnahme in ms (Aufnahmezeit), in Abspielreihenfolge.
+    /// Leer = ungeschnitten.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_ms: Vec<[f64; 2]>,
+    /// Marken (Kapitel, Schnitt-Hinweise) in Aufnahmezeit
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -669,6 +707,11 @@ pub fn build_project(pkg: &Package, screen: Option<MediaItem>, audio: Option<Med
             passthrough = add_whiteboard(&mut p, &lines, &tm, &monitor, end_ms, video_end, 0.0, &pkg.dir.join(PROJECT_DIR).join("symbole"));
         }
     }
+    // Marker aus events.jsonl werden Marken auf der Zeitleiste
+    if let Some(ev) = m.events_file() {
+        let evp = pkg.path(&ev);
+        if evp.exists() { p.marks = marks_from_events(&read_jsonl(&evp)?, &tm, 0.0); }
+    }
     while p.tracks.len() < 2 {
         let n = p.tracks.len() + 1;
         p.add_track(&format!("Spur {n}"));
@@ -752,9 +795,17 @@ pub fn write_own_manifest(dir: &Path) -> anyhow::Result<()> {
 // Projekt -> Whiteboard-Zeilen (V2)
 
 /// Projektzeit -> Aufnahmezeit (ms). Nach einem Schnitt gilt der Bildschirm-Clip an dieser Stelle.
-fn project_to_rec(p: &Project, link: &Link, t: f64) -> f64 {
+fn project_to_rec(p: &Project, link: &Link, t: f64) -> f64 { project_to_rec_at(p, link, t, false) }
+
+/// Wie `project_to_rec`; mit `end` zählt eine Zeit genau an einer Schnittstelle zum Clip davor (Ende eines Objekts).
+fn project_to_rec_at(p: &Project, link: &Link, t: f64, end: bool) -> f64 {
     let screens: Vec<&Clip> = p.clips.iter().filter(|c| c.kind == Kind::Video && !link.screen.is_empty() && c.path == link.screen).collect();
     if screens.is_empty() { return link.time.to_rec(t); }
+    if end {
+        if let Some(c) = screens.iter().find(|c| t > c.start + 1e-6 && t <= c.end() + 1e-6) {
+            return link.time.to_rec((t - c.start).clamp(0.0, c.duration) + c.inpoint);
+        }
+    }
     // Clip an der Stelle, sonst der nächstgelegene
     let best = screens.iter().min_by(|a, b| {
         let d = |c: &Clip| if t < c.start { c.start - t } else if t > c.end() { t - c.end() } else { 0.0 };
@@ -779,7 +830,7 @@ pub fn whiteboard_lines(p: &Project, link: &Link, end_ms: f64) -> (Vec<Value>, V
             id
         } else { c.wb_id.clone() };
         let a = project_to_rec(p, link, c.start).round();
-        let b = project_to_rec(p, link, c.end()).round();
+        let b = project_to_rec_at(p, link, c.end(), true).round();
         if c.wb_icon == POINTER && !c.anims.is_empty() {
             // Bewegung des Zeigers: je Animation ein neuer Zustand
             let mut times: Vec<(f64, (f64, f64))> = vec![(c.start, ((c.x + c.w / 2.0) / w, (c.y + c.h / 2.0) / h))];
@@ -788,7 +839,7 @@ pub fn whiteboard_lines(p: &Project, link: &Link, end_ms: f64) -> (Vec<Value>, V
             for a in &an { times.push((c.start + a.t, ((a.x + a.w / 2.0) / w, (a.y + a.h / 2.0) / h))); }
             for (k, (t, pos)) in times.iter().enumerate() {
                 let ta = project_to_rec(p, link, *t).round();
-                let tb = times.get(k + 1).map(|n| project_to_rec(p, link, n.0).round()).unwrap_or(b);
+                let tb = times.get(k + 1).map(|n| project_to_rec_at(p, link, n.0, true).round()).unwrap_or(b);
                 let mut s2 = st.clone();
                 s2.insert("pos".into(), json!([round5(pos.0), round5(pos.1)]));
                 items.push((id.clone(), ta, tb.max(ta + 1.0), s2));
@@ -869,6 +920,12 @@ pub fn save_version(p: &mut Project) -> anyhow::Result<(u32, PathBuf)> {
         parent_sha256: parent_sha,
         created: now_iso(),
         producer: format!("WS.Video {}", crate::VERSION),
+        keep_ms: kept_ranges(p, &link),
+        marks: p.marks.iter().map(|m| {
+            let mut o = json!({"t": project_to_rec(p, &link, m.t).round(), "label": m.label});
+            if m.cut { o["cut"] = json!(true); }
+            o
+        }).collect(),
     });
     let mf = edits_dir.join(EDITS_MANIFEST);
     let tmp = edits_dir.join(".manifest.json.tmp");
@@ -977,6 +1034,50 @@ mod tests {
         assert_eq!(back["points"], json!([[0.1, 0.2], [0.15, 0.25], [0.3, 0.22]]));
     }
 
+    fn anno(p: &mut Project, kind: Kind, start: f64, dur: f64) -> u64 {
+        let id = crate::ops::add_annotation(p, kind, Shape::Rounded, start);
+        let c = p.clip_mut(id).unwrap();
+        c.start = start;
+        c.duration = dur;
+        id
+    }
+
+    #[test]
+    fn markierung_ueber_schnitt() {
+        let mut p = Project::default();
+        let mid = anno(&mut p, Kind::Text, 2.0, 6.0);       // 2..8, reicht über 4..6
+        let end_in = anno(&mut p, Kind::Arrow, 1.0, 4.0);   // 1..5, endet im Bereich
+        let start_in = anno(&mut p, Kind::Shape, 5.0, 4.0); // 5..9, beginnt im Bereich
+        let gone = anno(&mut p, Kind::Text, 4.2, 1.0);      // liegt ganz drin
+        p.clip_mut(start_in).unwrap().anims.push(crate::model::Anim { t: 0.2, dur: 0.3, x: 50.0, y: 60.0, w: 70.0, h: 80.0 });
+        p.clip_mut(mid).unwrap().anims.push(crate::model::Anim { t: 5.0, dur: 0.5, x: 1.0, y: 1.0, w: 1.0, h: 1.0 });
+        p.marks = vec![crate::model::Mark { t: 3.0, label: "a".into(), cut: false }, crate::model::Mark { t: 5.0, label: "b".into(), cut: true }, crate::model::Mark { t: 7.0, label: "c".into(), cut: false }];
+        let n = p.clips.len();
+        crate::ops::cut_range(&mut p, 4.0, 6.0, &[], true);
+        assert_eq!(p.clips.len(), n - 1);
+        assert!(p.clip(gone).is_none());
+        let c = p.clip(mid).unwrap();
+        assert!((c.start - 2.0).abs() < 1e-6 && (c.duration - 4.0).abs() < 1e-6);
+        assert!((c.anims[0].t - 3.0).abs() < 1e-6);
+        let c = p.clip(end_in).unwrap();
+        assert!((c.start - 1.0).abs() < 1e-6 && (c.duration - 3.0).abs() < 1e-6);
+        let c = p.clip(start_in).unwrap();
+        assert!((c.start - 4.0).abs() < 1e-6 && (c.duration - 3.0).abs() < 1e-6);
+        assert_eq!((c.x, c.y), (50.0, 60.0)); // Bewegung lag im Bereich: Endstand gilt
+        assert!(c.anims.is_empty());
+        assert_eq!(p.marks.iter().map(|m| (m.t, m.label.as_str())).collect::<Vec<_>>(), vec![(3.0, "a"), (5.0, "c")]);
+        // Kapitel: Schnitt-Hinweise nicht, Datei mit 0:00 am Anfang
+        p.marks.push(crate::model::Mark { t: 4.5, label: "weg".into(), cut: true });
+        let ch = crate::ops::chapters(&p);
+        assert_eq!(ch.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), vec!["a", "c"]);
+        let dir = std::env::temp_dir().join(format!("wsrec-kapitel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = crate::ops::write_chapters(&p, &dir.join("video.mp4")).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "0:00 Anfang\n0:03 a\n0:05 c\n");
+        assert!(std::fs::read_to_string(dir.join("video.kapitel.vtt")).unwrap().starts_with("WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nAnfang"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn projekt_und_neue_version() {
         let dir = std::env::temp_dir().join(format!("wsrec-test-{}", std::process::id()));
@@ -992,7 +1093,7 @@ mod tests {
                   {\"t\":20000,\"op\":\"remove\",\"id\":\"a\"}\n\
                   {\"t\":2000,\"op\":\"add\",\"id\":\"s\",\"type\":\"spotlight\",\"pos\":[0.5,0.5]}\n";
         std::fs::write(dir.join("whiteboard.v1.jsonl"), wb).unwrap();
-        std::fs::write(dir.join("events.jsonl"), "{\"t\":500,\"type\":\"move\",\"x\":0.5,\"y\":0.5}\n{\"t\":13000,\"type\":\"click\",\"button\":\"left\",\"x\":0.25,\"y\":0.75}\n").unwrap();
+        std::fs::write(dir.join("events.jsonl"), "{\"t\":500,\"type\":\"move\",\"x\":0.5,\"y\":0.5}\n{\"t\":13000,\"type\":\"click\",\"button\":\"left\",\"x\":0.25,\"y\":0.75}\n{\"t\":14000,\"type\":\"marker\",\"label\":\"Dialog offen\"}\n").unwrap();
         let orig_sha = sha256_file(&dir.join("whiteboard.v1.jsonl")).unwrap();
         let pkg = Package::open(&dir).unwrap();
         let screen = MediaItem { path: dir.join("screen.mkv").to_string_lossy().to_string(), name: "screen.mkv".into(), kind: Kind::Video, duration: 20.0, width: 1920, height: 1080, has_video: true, has_audio: false, cursor: String::new() };
@@ -1036,6 +1137,23 @@ mod tests {
         assert!(p.clips.iter().filter(|c| c.kind == Kind::Text).all(|c| !c.wb_id.is_empty()));
         assert_eq!(sha256_file(&dir.join("whiteboard.v1.jsonl")).unwrap(), orig_sha);
         assert_eq!(latest_version(&dir, &pkg.manifest), 3);
+        assert_eq!(p.marks.len(), 1);
+        assert!((p.marks[0].t - 10.0).abs() < 1e-6); // 14 s Aufnahme = 10 s Video
+        assert!(em.whiteboard[0].keep_ms.is_empty());
+
+        // 3 bis 5 s herausschneiden: Pfeil bleibt ein Objekt, Zeiten der neuen Version stimmen weiter
+        crate::ops::cut_range(&mut p, 3.0, 5.0, &[], true);
+        assert_eq!(p.clips.iter().filter(|c| c.kind == Kind::Arrow).count(), 2);
+        assert!((p.marks[0].t - 8.0).abs() < 1e-6);
+        let (_, f4) = save_version(&mut p).unwrap();
+        let em = read_edits(&dir);
+        let last = em.whiteboard.last().unwrap();
+        assert_eq!(last.keep_ms, vec![[0.0, 3000.0], [5000.0, 24000.0]]);
+        assert_eq!(last.marks[0]["t"], json!(14000.0));
+        let lines = read_jsonl(&f4).unwrap();
+        let (sp, _) = spans(&lines, "DP-1", 24000.0);
+        let a: Vec<&Span> = sp.iter().filter(|s| s.id == "a").collect();
+        assert_eq!((a[0].from, a[1].from, a[1].to), (1000.0, 13000.0, 20000.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -378,6 +378,31 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
         super::draw_text(cr, &label, x + 4.0, 5.0, 10.5, (0.75, 0.76, 0.8, 1.0), false, 0.0);
         t += step;
     }
+    // Marken: Kapitel gelb, Hinweise für den Schnitt rot
+    for (k, m) in p.marks.iter().enumerate() {
+        let x = g.x(m.t).round() + 0.5;
+        if x < HEADER_W - 8.0 || x > w + 8.0 { continue; }
+        let col = if m.cut { (1.0, 0.33, 0.33) } else { (1.0, 0.72, 0.0) };
+        cr.set_source_rgb(col.0, col.1, col.2);
+        cr.move_to(x - 5.0, 0.0);
+        cr.line_to(x + 5.0, 0.0);
+        cr.line_to(x, 8.0);
+        cr.close_path();
+        let _ = cr.fill();
+        cr.set_line_width(1.0);
+        cr.move_to(x, 8.0);
+        cr.line_to(x, RULER_H);
+        let _ = cr.stroke();
+        // Beschriftung bis zur nächsten Marke, wenn Platz ist
+        let next_x = p.marks.get(k + 1).map(|n| g.x(n.t)).unwrap_or(w);
+        let room = (next_x - x - 10.0).min(160.0);
+        if room > 30.0 {
+            cr.rectangle(x + 2.0, 13.0, room + 4.0, 14.0);
+            cr.set_source_rgba(0.02, 0.07, 0.09, 0.85);
+            let _ = cr.fill();
+            super::draw_text(cr, &m.label, x + 4.0, 14.0, 10.0, (col.0, col.1, col.2, 1.0), false, room);
+        }
+    }
     let _ = cr.restore();
 
     // Spurköpfe
@@ -765,7 +790,8 @@ pub fn setup(ed: &Rc<Editor>) {
                 } else {
                     e.st.borrow_mut().tl_drag = Some(mk(TMode::Scrub, 0, vec![]));
                     if e.engine.borrow().is_playing() { e.pause(); }
-                    e.seek(t);
+                    let near = { let st = e.st.borrow(); st.project.mark_near(g.t(x), 6.0 / g.pps).map(|i| st.project.marks[i].t) };
+                    e.seek(near.unwrap_or(t));
                 }
                 return;
             }
@@ -876,6 +902,21 @@ pub fn setup(ed: &Rc<Editor>) {
     }
     ed.timeline.add_controller(drag);
 
+    // Rechtsklick ins Zeitlineal: Marke bearbeiten oder setzen
+    let rclick = gtk::GestureClick::new();
+    rclick.set_button(3);
+    {
+        let weak = Rc::downgrade(ed);
+        rclick.connect_pressed(move |_, _, x, y| {
+            let Some(e) = weak.upgrade() else { return };
+            if y >= RULER_H || x < HEADER_W { return; }
+            let g = Geo::of(&e);
+            let (near, t) = { let st = e.st.borrow(); (st.project.mark_near(g.t(x), 6.0 / g.pps), snap_frame(g.t(x), st.project.fps)) };
+            e.mark_menu(near, t, x, y);
+        });
+    }
+    ed.timeline.add_controller(rclick);
+
     let motion = gtk::EventControllerMotion::new();
     let pos = Rc::new(std::cell::Cell::new((0.0f64, 0.0f64)));
     {
@@ -924,8 +965,15 @@ pub fn setup(ed: &Rc<Editor>) {
         ed.timeline.connect_query_tooltip(move |_, x, y, _, tip| {
             let Some(e) = weak.upgrade() else { return false };
             let (x, y) = (x as f64, y as f64);
-            if e.st.borrow().tl_drag.is_some() || e.st.borrow().tl_cut || y < RULER_H || x < HEADER_W { return false; }
+            if e.st.borrow().tl_drag.is_some() || e.st.borrow().tl_cut || x < HEADER_W { return false; }
             let g = Geo::of(&e);
+            if y < RULER_H {
+                let st = e.st.borrow();
+                let Some(i) = st.project.mark_near(g.t(x), 6.0 / g.pps) else { return false };
+                let m = &st.project.marks[i];
+                tip.set_text(Some(&format!("{}{}\nKlick springt hin, Rechtsklick: umbenennen, löschen, bis zur nächsten Marke herausschneiden", if m.cut { "Hinweis für den Schnitt: " } else { "Kapitel: " }, m.label)));
+                return true;
+            }
             let text = match clip_at(&e, &g, x, y) {
                 Some((_, TMode::FadeIn)) => "Anfang: ziehen stellt die Dauer ein",
                 Some((_, TMode::FadeOut)) => "Ende: ziehen stellt die Dauer ein",

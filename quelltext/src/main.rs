@@ -43,12 +43,20 @@ fn main() -> anyhow::Result<()> {
         let height = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(p.height);
         let codec = match args.get(5).map(|s| s.as_str()) { Some("hevc") => engine::Codec::Hevc, Some("av1") => engine::Codec::Av1, _ => engine::Codec::H264 };
         let hardware = args.get(6).map(|s| s != "soft").unwrap_or(true);
-        let job = engine::ExportJob::start(&p, &engine::ExportOpts { path: args[3].clone(), height, codec, hardware, quality: 1 })?;
+        // GStreamer braucht einen vollständigen Pfad
+        let out = std::path::Path::new(&args[3]);
+        let out = if out.is_absolute() { out.to_path_buf() } else { std::env::current_dir()?.join(out) };
+        let out_s = out.to_string_lossy().to_string();
+        let job = engine::ExportJob::start(&p, &engine::ExportOpts { path: out_s.clone(), height, codec, hardware, quality: 1 })?;
         println!("Encoder: {} (GPU: {})", job.encoder, job.on_gpu);
         let t0 = std::time::Instant::now();
         loop {
             match job.poll() {
-                Some(Ok(())) => { println!("fertig in {:.1} s", t0.elapsed().as_secs_f64()); break; }
+                Some(Ok(())) => {
+                    println!("fertig in {:.1} s", t0.elapsed().as_secs_f64());
+                    if let Ok(Some(f)) = ops::write_chapters(&p, &out) { println!("Kapitel: {}", f.display()); }
+                    break;
+                }
                 Some(Err(e)) => { anyhow::bail!("Export fehlgeschlagen: {e}"); }
                 None => std::thread::sleep(std::time::Duration::from_millis(100)),
             }

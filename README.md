@@ -35,6 +35,10 @@ Ab 0.10.0 öffnet WS.Video Schulungsaufnahmen aus WS Remote: den Paket-Ordner bz
 
 Ab 0.11.0 hat das Aufnahme-Fenster zwei Haken. **Whiteboard** blendet während der Aufnahme eine schmale, senkrechte Werkzeugleiste ein (links oder rechts andockbar, am Griff verschiebbar) mit Laserzeiger, Pfeil, Rahmen, Ellipse, Nummer, SOP-Symbolen, Text, Stift und Textmarker, Farbe, Strichstärke, Rückgängig und Leeren. Gezeichnet wird auf einer eigenen Ebene, die unter Hyprland nicht mitgefilmt wird; die Markierungen landen als `whiteboard.v1.jsonl` in der Aufnahme und sind im Editor wie bei WS-Remote-Aufnahmen bearbeitbar. Zeichnen ein/aus: Stift-Knopf oder `ws-video --whiteboard`. **Schritt-Anleitung** schreibt nach der Aufnahme `anleitung/anleitung.md` mit einem Bild je Klick. Benötigt das Paket `gtk4-layer-shell` (installiert `install.sh`, im AppImage enthalten).
 
+## Schneiden mit Marken und Kapiteln
+
+Ab 0.12.0 zeigt das Zeitlineal Marken: gelb für Kapitel, rot für Hinweise zum Schnitt. Marker aus WS Remote (`events.jsonl`) kommen automatisch mit. `M` setzt oder entfernt eine Kapitelmarke am Abspielkopf, `Umschalt + M` einen Hinweis für den Schnitt, `,` und `.` springen zur vorigen bzw. nächsten Marke. Rechtsklick auf eine Marke: umbenennen, Art wechseln, löschen oder **bis zur nächsten Marke herausschneiden**. Markierungen, die über eine Schnittstelle reichen, werden gekürzt statt zerteilt. Beim Export entstehen auf Wunsch `.kapitel.txt` (für YouTube) und `.kapitel.vtt`; Schulungsaufnahmen landen standardmäßig im Paket unter `exports/`. Eine Whiteboard-Version nach dem Schnitt hält die behaltenen Abschnitte (`keep_ms`) und die Marken fest.
+
 ## Aufbau
 
 | Ordner | Inhalt |

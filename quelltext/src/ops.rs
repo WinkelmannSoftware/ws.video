@@ -215,19 +215,108 @@ pub fn cut_range(p: &mut Project, a: f64, b: f64, only: &[u64], close: bool) {
     if len <= 0.0 { return; }
     // „gesperrt“ heißt hier: wird nicht angefasst (gesperrte Spur oder nicht ausgewählt)
     let locked: Vec<u64> = p.tracks.iter().filter(|t| t.locked || (!only.is_empty() && !only.contains(&t.id))).map(|t| t.id).collect();
-    let ids: Vec<u64> = p.clips.iter().filter(|c| !locked.contains(&c.track)).map(|c| c.id).collect();
-    for id in &ids {
-        if let Some(c) = p.clip(*id) { if c.start < a && c.end() > a { split_clip(p, *id, a); } }
+    // Markierungen (Text, Formen, Pfeile, Symbole), die über eine Schnittstelle reichen, werden beim Zusammenfügen
+    // gekürzt statt zerteilt: sie bleiben ein Objekt und erscheinen nicht ein zweites Mal.
+    if close {
+        let ids: Vec<u64> = p.clips.iter().filter(|c| !locked.contains(&c.track) && is_marking(c) && c.start < b && c.end() > a && !(c.start >= a - 1e-9 && c.end() <= b + 1e-9)).map(|c| c.id).collect();
+        for id in ids { if let Some(c) = p.clip_mut(id) { trim_marking(c, a, b); } }
     }
     let ids: Vec<u64> = p.clips.iter().filter(|c| !locked.contains(&c.track)).map(|c| c.id).collect();
     for id in &ids {
-        if let Some(c) = p.clip(*id) { if c.start < b && c.end() > b { split_clip(p, *id, b); } }
+        if let Some(c) = p.clip(*id) { if c.start < a && c.end() > a && !(close && is_marking(c)) { split_clip(p, *id, a); } }
+    }
+    let ids: Vec<u64> = p.clips.iter().filter(|c| !locked.contains(&c.track)).map(|c| c.id).collect();
+    for id in &ids {
+        if let Some(c) = p.clip(*id) { if c.start < b && c.end() > b && !(close && is_marking(c)) { split_clip(p, *id, b); } }
     }
     p.clips.retain(|c| locked.contains(&c.track) || !(c.start >= a - 1e-9 && c.end() <= b + 1e-9));
     if !close { return; }
     for c in p.clips.iter_mut() {
         if !locked.contains(&c.track) && c.start >= b - 1e-9 { c.start = (c.start - len).max(0.0); }
     }
+    // Marken gelten für das ganze Video: nur verschieben, wenn alle Spuren geschnitten werden
+    if only.is_empty() {
+        p.marks.retain(|m| !(m.t > a + 1e-6 && m.t < b - 1e-6));
+        for m in p.marks.iter_mut() { if m.t >= b - 1e-6 { m.t = (m.t - len).max(0.0); } }
+        p.marks.dedup_by(|x, y| (x.t - y.t).abs() < 1e-6 && x.label == y.label);
+    }
+}
+
+/// Markierung im Sinn des Whiteboards: Anmerkung, Symbol oder Schritt-Marke
+pub fn is_marking(c: &Clip) -> bool { c.kind.is_annotation() || !c.wb_icon.is_empty() || c.wb_marker }
+
+/// Markierung, die in [a, b] hineinreicht, so kürzen, als wäre der Bereich herausgenommen (vor dem Nachrücken).
+fn trim_marking(c: &mut Clip, a: f64, b: f64) {
+    let len = b - a;
+    let (s0, e0) = (c.start, c.end());
+    let mut anims = std::mem::take(&mut c.anims);
+    anims.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+    if s0 < a && e0 > b {
+        // reicht über den ganzen Bereich: Mitte fällt weg
+        for an in anims.iter_mut() {
+            let at = s0 + an.t;
+            if at >= b { an.t -= len; } else if at + an.dur > a { an.t = a - s0; an.dur = an.dur.min(0.04); }
+        }
+        c.duration -= len;
+    } else if s0 < a {
+        // endet im Bereich
+        anims.retain(|an| s0 + an.t < a);
+        c.duration = a - s0;
+        c.fade_out = c.fade_out.min(c.duration / 2.0);
+    } else {
+        // beginnt im Bereich: startet nun an der Schnittstelle, mit dem Stand von dort
+        let mut keep = Vec::new();
+        for an in anims {
+            let at = s0 + an.t;
+            if at + an.dur <= b { c.x = an.x; c.y = an.y; c.w = an.w; c.h = an.h; } else { keep.push(crate::model::Anim { t: (at - b).max(0.0), ..an }); }
+        }
+        anims = keep;
+        c.start = b;
+        c.duration = e0 - b;
+        c.fade_in = c.fade_in.min(c.duration / 2.0);
+    }
+    c.anims = anims;
+}
+
+/// Kapitel für den Export: Marken (ohne Schnitt-Hinweise) und Schritt-Marken des Whiteboards
+pub fn chapters(p: &Project) -> Vec<(f64, String)> {
+    let mut v: Vec<(f64, String)> = p.marks.iter().filter(|m| !m.cut).map(|m| (m.t, m.label.clone())).collect();
+    for c in &p.clips {
+        if !c.wb_marker { continue; }
+        let n = c.text.trim();
+        if v.iter().any(|(t, _)| (t - c.start).abs() < 0.5) { continue; }
+        v.push((c.start, if n.is_empty() { "Schritt".to_string() } else { format!("Schritt {n}") }));
+    }
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    v.dedup_by(|x, y| (x.0 - y.0).abs() < 0.5);
+    v
+}
+
+/// Zeit als Kapitelangabe (0:00, 1:05, 1:02:03)
+pub fn chapter_time(t: f64) -> String {
+    let s = t.max(0.0).floor() as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// Kapitel als Text für YouTube (erste Zeile 0:00) und als WebVTT neben die Videodatei schreiben.
+pub fn write_chapters(p: &Project, video: &std::path::Path) -> anyhow::Result<Option<std::path::PathBuf>> {
+    let mut ch = chapters(p);
+    if ch.is_empty() { return Ok(None); }
+    let dur = p.duration();
+    ch.retain(|c| c.0 < dur);
+    if ch.first().map(|c| c.0 >= 1.0).unwrap_or(true) { ch.insert(0, (0.0, "Anfang".into())); } else { ch[0].0 = 0.0; }
+    let mut txt = String::new();
+    for (t, l) in &ch { txt.push_str(&format!("{} {}\n", chapter_time(*t), l)); }
+    let txt_path = video.with_extension("kapitel.txt");
+    std::fs::write(&txt_path, txt)?;
+    let vt = |t: f64| { let ms = (t * 1000.0).round() as u64; format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000) };
+    let mut vtt = String::from("WEBVTT\n");
+    for (k, (t, l)) in ch.iter().enumerate() {
+        let end = ch.get(k + 1).map(|n| n.0).unwrap_or(dur).max(t + 0.001);
+        vtt.push_str(&format!("\n{}\n{} --> {}\n{}\n", k + 1, vt(*t), vt(end), l));
+    }
+    std::fs::write(video.with_extension("kapitel.vtt"), vtt)?;
+    Ok(Some(txt_path))
 }
 
 /// Clips löschen; mit `ripple` rücken die folgenden Clips derselben Spur nach.

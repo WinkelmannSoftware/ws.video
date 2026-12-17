@@ -55,7 +55,7 @@ Eine Zeile je Ereignis, Koordinaten 0 bis 1 relativ zum Monitor:
 {"t": 12000, "type": "marker", "label": "Einstellungen geöffnet"}
 ```
 
-`move` und `click` werden zur Zeigerspur von WS.Video (Zeiger, Glättung, Klick-Ringe). `marker` und andere Arten werden in 0.10.0 noch nicht angezeigt (Schritt-Anleitung, Paket W).
+`move` und `click` werden zur Zeigerspur von WS.Video (Zeiger, Glättung, Klick-Ringe). `marker` (auch `mark`, `note`) wird ab 0.12.0 zur Marke auf der Zeitleiste; mit `"cut": true` oder `"kind": "cut"` ist es ein Hinweis für den Schnitt (erscheint nicht als Kapitel). Andere Arten werden übergangen.
 
 ## whiteboard.v1.jsonl
 
@@ -90,3 +90,10 @@ Jede andere Art (z. B. `spotlight`) wird nicht dargestellt, aber unverändert in
 - Die neue Datei enthält den vollständigen Stand (je Objekt `add`, bei Änderungen `update` mit allen Feldern, `remove`), nicht nur die Unterschiede. Objekt-IDs bleiben erhalten, neue Objekte bekommen `wv<Nummer>`.
 - Wurde im Editor geschnitten, rechnet WS.Video die Zeiten über den Bildschirm-Clip zurück in Aufnahmezeit.
 - Beim Öffnen eines Pakets ohne Projektdatei nimmt WS.Video die neueste Version.
+
+### Schnitt und Marken in `edits/manifest.json` (ab 0.12.0)
+
+Jeder Eintrag einer Whiteboard-Version kann zusätzlich enthalten:
+
+- `keep_ms`: behaltene Abschnitte der Aufnahme in Aufnahmezeit, in Abspielreihenfolge, z. B. `[[0, 3000], [5000, 24000]]`. Fehlt das Feld, ist die Aufnahme ungeschnitten.
+- `marks`: Marken in Aufnahmezeit, z. B. `[{"t": 14000, "label": "Dialog offen"}, {"t": 9000, "label": "Hier kürzen", "cut": true}]`.

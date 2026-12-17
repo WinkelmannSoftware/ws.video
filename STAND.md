@@ -11,6 +11,7 @@ Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-e
 - **Schnitt** geht damit sofort mit den vorhandenen Werkzeugen; beim Speichern einer Version wird die Zeit über den Bildschirm-Clip zurückgerechnet.
 - **Annahmen zum Format** stehen im Repo unter `docs/wsrec-annahmen.md`, solange AUFZEICHNUNGSFORMAT.md fehlt. Offene Frage 5 (Unterordner `ws-video/` im Paket) ist so entschieden; die Versionen stehen in `edits/manifest.json`, das Haupt-Manifest bleibt unberührt.
 - **Paket W umgesetzt** (WS.Video 0.11.0, zweiter Pull Request): Haken „Whiteboard“ und „Schritt-Anleitung“ im Aufnahme-Fenster. Senkrechte, schwebende Werkzeugleiste nach Andres Wunsch (links/rechts andockbar, verschiebbar): Laserzeiger, Pfeil, Rahmen, Ellipse, Nummer, SOP-Symbole, Text, Stift, Textmarker, Farbe, Stärke, Ausblenden nach 0/3/5/10 s, Rückgängig, Leeren. Zeichenebene über gtk4-layer-shell mit Hyprland-Regel `no_screen_share` (nicht mitgefilmt). Speichert `whiteboard.v1.jsonl` im wsrec-Format; Schritt-Anleitung als `anleitung/anleitung.md` mit Bild je Klick und Fenstertitel. Geprüft unter Sway ohne Bildschirm; echte Hyprland-Prüfung nur bei Andre.
+- **Schnitt/Export umgesetzt** (WS.Video 0.12.0, gleicher Pull Request): Marken im Zeitlineal (aus `events.jsonl`, Taste M, Umschalt+M für Schnitt-Hinweise, `,`/`.` springen), Rechtsklick „Bis zur nächsten Marke herausschneiden“, Markierungen über eine Schnittstelle werden gekürzt statt zerteilt, Whiteboard-Version nach dem Schnitt mit `keep_ms` und `marks`, Export mit Kapiteldateien (.kapitel.txt für YouTube, .kapitel.vtt) und Ablage im Paket unter `exports/`.
 - Noch offen in 0.10.0: Griffe an Pfeil-Enden, Freihand neu zeichnen im Editor (kommt mit dem Zeichenfenster aus Paket W), Anzeige der Marker aus `events.jsonl`.
 
 ## 1. Was vorhanden ist
@@ -97,6 +98,19 @@ Ziel: Während Schulungen und Entwicklungsmeetings Inhalte live ins Video legen,
 - **Export für WS Productivity:** Board-Stand am Ende als `board.json` und `board.md` (Überschriften, Notizen, offene To-dos, Entscheidungen mit Zeitstempel im Video). Das genaue Importformat von WS Productivity fehlt noch.
 - **Gemeinsam im Team über WS Remote:** WS.Video schreibt dasselbe Format; die gemeinsame Bearbeitung in Echtzeit gehört in WS Remote (anderes Repo, nicht in diesem Projekt). WS.Video kann dann jede Version öffnen.
 - **Schätzung:** 5 bis 7 Tage (Karten und Leiste 2–3, Format und Editor 1,5, Schnitt-Hinweise 0,5–1, Export 1). **Einordnung:** nach Schnitt/Export, als WS.Video 0.13.0 (Februar 2027).
+
+
+### Arbeitspaket D – schickere Markierungen nach Andres Vorlagen (17.12., 11:55 Uhr)
+Vorlagen: `stil-vorlage-1-vision-board.png`, `-2-handschrift.png`, `-3-lupe.png` im Projektordner.
+- **Gebogene Pfeile** mit spitzer Pfeilspitze (Bogen per Griff in der Mitte einstellbar), Linien leicht handgezeichnet.
+- **Handgezeichnete Kreise/Ellipsen** (nicht ganz geschlossen, leichter Schwung) und Rahmen mit runden Ecken, auch blau.
+- **Textmarker unter Text** (halbtransparentes Gelb), **Notizzettel** (gelb oder hellblau, Handschrift, kleines Symbol), **Sprechblase**.
+- **Handschrift-Schrift** für Notizen (freie Schrift, z. B. „Caveat“, SIL OFL) neben Inter.
+- **Lupe:** vergrößerter Ausschnitt im Kreis mit Haken-Abzeichen und Verbindungslinie zur Stelle.
+- **Schrittnummern** 1–4 als gefüllte Kreise (Farbe je Person), **Hinweis-Banner** „Tipp zur …“ unten.
+- **Mehrere Personen:** jede Markierung trägt `author` und Farbe; Zeiger mit Namensschild („André“, „Jana“). Kommt aus WS Remote mit, WS.Video zeigt und filtert danach (nur meine / alle).
+- **Vision-Board-Tafel** wie Vorlage 1: Steuern/Zeichnen, Werkzeuge, Farbe, Strichstärke-Regler, SOP-Symbole, Schrittnummer, Sichtbar, „Schritt für SOP markieren“. Die senkrechte Leiste aus 0.11.0 bleibt als kompakte Form, die Tafel lässt sich ausklappen.
+- **Einordnung:** nach 0.12.0 als 0.12.x/0.13.0 zusammen mit den Bausteinen (Paket B), weil Notizzettel und Karten dieselbe Darstellung nutzen.
 
 ## 5. Offene Fragen an Andre
 

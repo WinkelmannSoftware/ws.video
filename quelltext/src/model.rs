@@ -543,6 +543,19 @@ pub struct Project {
     /// Projekt aus einem wsrec-Paket (WS Remote): Verbindung zum Paket für neue Whiteboard-Versionen
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsrec: Option<crate::wsrec::Link>,
+    /// Marken auf der Zeitleiste (Kapitel, Hinweise für den Schnitt)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// Marke auf der Zeitleiste. `cut` = Hinweis für den Schnitt (erscheint nicht als Kapitel).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Mark {
+    pub t: f64,
+    pub label: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl Default for Project {
@@ -559,6 +572,7 @@ impl Default for Project {
             audio_profiles: Default::default(),
             next_id: 1,
             wsrec: None,
+            marks: Vec::new(),
         };
         p.add_track("Spur 1");
         p.add_track("Spur 2");
@@ -582,6 +596,12 @@ impl Project {
     pub fn clip(&self, id: u64) -> Option<&Clip> { self.clips.iter().find(|c| c.id == id) }
     pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> { self.clips.iter_mut().find(|c| c.id == id) }
     pub fn duration(&self) -> f64 { self.clips.iter().map(|c| c.end()).fold(0.0, f64::max) }
+    pub fn sort_marks(&mut self) { self.marks.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap()); }
+    /// Marke in der Nähe von `t` (innerhalb `tol` Sekunden)
+    pub fn mark_near(&self, t: f64, tol: f64) -> Option<usize> {
+        self.marks.iter().enumerate().filter(|(_, m)| (m.t - t).abs() <= tol)
+            .min_by(|a, b| (a.1.t - t).abs().partial_cmp(&(b.1.t - t).abs()).unwrap()).map(|(i, _)| i)
+    }
     pub fn clips_on(&self, track: u64) -> Vec<&Clip> {
         let mut v: Vec<&Clip> = self.clips.iter().filter(|c| c.track == track).collect();
         v.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());

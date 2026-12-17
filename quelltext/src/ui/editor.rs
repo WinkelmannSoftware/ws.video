@@ -1156,6 +1156,98 @@ impl Editor {
         self.edit(|p| { for id in &ids { ops::split_clip(p, *id, t); } });
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Marken (Kapitel und Hinweise für den Schnitt)
+
+    /// Marke am Abspielkopf setzen oder, wenn dort schon eine ist, entfernen.
+    pub fn toggle_mark(&self, cut: bool) {
+        let (t, near, n) = { let st = self.st.borrow(); let t = st.playhead; (t, st.project.mark_near(t, 1.5 / st.project.fps.max(1) as f64), st.project.marks.iter().filter(|m| m.cut == cut).count()) };
+        if let Some(i) = near {
+            self.edit(|p| { p.marks.remove(i); });
+            self.show_note("Marke entfernt.");
+            return;
+        }
+        let label = if cut { "Hier kürzen".to_string() } else { format!("Kapitel {}", n + 1) };
+        self.edit(|p| { p.marks.push(crate::model::Mark { t, label, cut }); p.sort_marks(); });
+        self.show_note(if cut { "Hinweis für den Schnitt gesetzt (rot). Rechtsklick im Zeitlineal schneidet bis zur nächsten Marke." } else { "Kapitelmarke gesetzt. Rechtsklick im Zeitlineal benennt sie um." });
+    }
+
+    /// Zur vorigen (`dir` < 0) oder nächsten Marke springen.
+    pub fn jump_mark(&self, dir: i32) {
+        let target = {
+            let st = self.st.borrow();
+            let t = st.playhead;
+            if dir < 0 { st.project.marks.iter().rev().find(|m| m.t < t - 1e-3).map(|m| m.t) } else { st.project.marks.iter().find(|m| m.t > t + 1e-3).map(|m| m.t) }
+        };
+        match target {
+            Some(t) => { if self.engine.borrow().is_playing() { self.pause(); } self.seek(t); }
+            None => self.show_note(if self.st.borrow().project.marks.is_empty() { "Noch keine Marken. M setzt eine am Abspielkopf." } else { "Keine weitere Marke in dieser Richtung." }),
+        }
+    }
+
+    /// Von Marke `i` bis zur nächsten Marke (oder zum Ende) herausschneiden und zusammenfügen.
+    pub fn cut_to_next_mark(&self, i: usize) {
+        let (a, b) = {
+            let st = self.st.borrow();
+            let Some(m) = st.project.marks.get(i) else { return };
+            (m.t, st.project.marks.get(i + 1).map(|n| n.t).unwrap_or(st.project.duration()))
+        };
+        if b - a < 0.05 { self.show_note("Zwischen den Marken liegt nichts zum Herausschneiden."); return; }
+        self.edit(|p| {
+            ops::cut_range(p, a, b, &[], true);
+            // die Marke selbst war nur der Hinweis: sie verschwindet mit dem Bereich
+            if let Some(k) = p.marks.iter().position(|m| (m.t - a).abs() < 1e-6 && m.cut) { p.marks.remove(k); }
+        });
+        self.seek(a);
+        self.show_note(&format!("{} herausgeschnitten.", crate::ops::chapter_time(b - a).replace(':', " min ") + " s"));
+    }
+
+    /// Menü für eine Marke (oder zum Setzen einer neuen an `t`) an der Stelle x, y der Zeitleiste.
+    pub fn mark_menu(self: &Rc<Self>, idx: Option<usize>, t: f64, x: f64, y: f64) {
+        let pop = gtk::Popover::new();
+        pop.set_parent(&self.timeline);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop.set_has_arrow(true);
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        bx.set_margin_top(8); bx.set_margin_bottom(8); bx.set_margin_start(8); bx.set_margin_end(8);
+        pop.set_child(Some(&bx));
+        pop.connect_closed(|p| { let p = p.clone(); glib::idle_add_local_once(move || p.unparent()); });
+        let weak = Rc::downgrade(self);
+        let button = |text: &str| { let b = gtk::Button::with_label(text); b.add_css_class("flat"); b.set_halign(gtk::Align::Fill); if let Some(l) = b.child().and_downcast::<gtk::Label>() { l.set_xalign(0.0); } b };
+        match idx {
+            Some(i) => {
+                let (label, cut) = { let st = self.st.borrow(); let m = &st.project.marks[i]; (m.label.clone(), m.cut) };
+                let entry = gtk::Entry::new();
+                entry.set_text(&label);
+                entry.set_width_chars(26);
+                bx.append(&entry);
+                { let (w, pop) = (weak.clone(), pop.clone()); entry.connect_activate(move |en| {
+                    let txt = en.text().trim().to_string();
+                    if let Some(e) = w.upgrade() { if !txt.is_empty() { e.edit(|p| { if let Some(m) = p.marks.get_mut(i) { m.label = txt; } }); } }
+                    pop.popdown();
+                }); }
+                let b_kind = button(if cut { "Zu Kapitel machen" } else { "Zu Hinweis für den Schnitt machen" });
+                { let (w, pop) = (weak.clone(), pop.clone()); b_kind.connect_clicked(move |_| { if let Some(e) = w.upgrade() { e.edit(|p| { if let Some(m) = p.marks.get_mut(i) { m.cut = !m.cut; } }); } pop.popdown(); }); }
+                let b_cut = button("Bis zur nächsten Marke herausschneiden");
+                { let (w, pop) = (weak.clone(), pop.clone()); b_cut.connect_clicked(move |_| { pop.popdown(); if let Some(e) = w.upgrade() { e.cut_to_next_mark(i); } }); }
+                let b_del = button("Marke löschen");
+                { let (w, pop) = (weak.clone(), pop.clone()); b_del.connect_clicked(move |_| { if let Some(e) = w.upgrade() { e.edit(|p| { if i < p.marks.len() { p.marks.remove(i); } }); } pop.popdown(); }); }
+                bx.append(&b_kind);
+                bx.append(&b_cut);
+                bx.append(&b_del);
+            }
+            None => {
+                for (text, cut) in [("Kapitelmarke hier setzen (M)", false), ("Hinweis für den Schnitt hier setzen (Umschalt + M)", true)] {
+                    let b = button(text);
+                    let (w, pop) = (weak.clone(), pop.clone());
+                    b.connect_clicked(move |_| { pop.popdown(); if let Some(e) = w.upgrade() { e.seek(t); e.toggle_mark(cut); } });
+                    bx.append(&b);
+                }
+            }
+        }
+        pop.popup();
+    }
+
     /// Schere ein- oder ausschalten.
     pub fn set_cut_tool(&self, on: bool) {
         let was = {
@@ -1595,6 +1687,10 @@ impl Editor {
         match (ctrl, name.as_str()) {
             (false, "space") => self.toggle_play(),
             (false, "s") | (false, "S") => self.split(),
+            (false, "m") => self.toggle_mark(false),
+            (false, "M") => self.toggle_mark(true),
+            (false, "comma") => self.jump_mark(-1),
+            (false, "period") => self.jump_mark(1),
             (false, "x") | (false, "X") => { let on = !self.st.borrow().tl_cut; self.set_cut_tool(on); }
             (false, "Delete") | (false, "BackSpace") => self.delete(shift),
             (false, "Home") => self.seek(0.0),

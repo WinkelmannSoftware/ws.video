@@ -45,6 +45,22 @@ pub fn monitor_workspaces() -> Vec<(String, i64, i64)> {
     )).collect()
 }
 
+/// Titel des Fensters mit dem Fokus („Programm – Titel“)
+pub fn active_window() -> Option<String> {
+    let s = request("j/activewindow")?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    let title = v.get("title").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    let class = v.get("class").and_then(|t| t.as_str()).unwrap_or("").to_string();
+    Some(match (class.is_empty(), title.is_empty()) { (false, false) if !title.to_lowercase().contains(&class.to_lowercase()) => format!("{class} – {title}"), (_, false) => title, (false, true) => class, _ => String::new() })
+}
+
+/// Name des Monitors mit dem Fokus
+pub fn focused_monitor() -> Option<String> {
+    let s = request("j/monitors")?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    v.as_array()?.iter().find(|m| m.get("focused").and_then(|f| f.as_bool()).unwrap_or(false)).and_then(|m| m.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string())
+}
+
 /// Fenster mit genau diesem Titel: (schwebend, angeheftet, Nummer des Monitors)
 pub fn client(title: &str) -> Option<(bool, bool, i64)> {
     let s = request("j/clients")?;

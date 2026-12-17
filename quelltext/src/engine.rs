@@ -174,6 +174,30 @@ pub fn thumbnail(path: &str, at: f64, height: i32) -> Option<Frame> {
     frame
 }
 
+/// Genaues Einzelbild zur Zeit `at` (für die Schritt-Anleitung), Höhe `height` (0 = Originalgröße).
+pub fn frame_at(path: &str, at: f64, height: i32) -> Option<Frame> {
+    let scale = if height > 0 { format!(",height={height}") } else { String::new() };
+    let desc = format!(
+        "uridecodebin uri=\"{}\" ! videoconvert ! videoscale ! video/x-raw,format=BGRx{scale},pixel-aspect-ratio=1/1 ! appsink name=sink sync=false max-buffers=1",
+        path_uri(path)
+    );
+    let pipeline = gst::parse::launch(&desc).ok()?;
+    let bin = pipeline.clone().downcast::<gst::Bin>().ok()?;
+    let sink = bin.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?;
+    pipeline.set_state(gst::State::Paused).ok()?;
+    let (res, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
+    let mut frame = None;
+    if res.is_ok() {
+        if at > 0.0 {
+            let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, ct(at));
+            let _ = pipeline.state(gst::ClockTime::from_seconds(5));
+        }
+        if let Some(sample) = sink.try_pull_preroll(gst::ClockTime::from_seconds(3)) { frame = sample_to_frame(&sample); }
+    }
+    let _ = pipeline.set_state(gst::State::Null);
+    frame
+}
+
 /// Lautstärke-Spitzen einer Datei (100 Werte je Sekunde) für die Wellenform.
 pub fn waveform(path: &str) -> Option<Vec<f32>> {
     let desc = format!(

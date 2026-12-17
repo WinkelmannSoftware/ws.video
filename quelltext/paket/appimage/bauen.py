@@ -83,6 +83,11 @@ def main():
             if f.endswith(".so"):
                 rel = os.path.relpath(os.path.join(base, f), MULTI)
                 put(os.path.join(base, f), "usr/lib/" + rel, "$ORIGIN/" + "/".join([".."] * rel.count("/")))
+    # Zeichenebene für das Whiteboard bei der Aufnahme (wird per LD_PRELOAD nur im Hilfsprozess geladen)
+    for d in [MULTI, "/usr/local/lib/x86_64-linux-gnu", "/usr/local/lib", "/usr/lib"]:
+        f = os.path.join(d, "libgtk4-layer-shell.so.0")
+        if os.path.exists(f): put(f, "usr/lib/libgtk4-layer-shell.so.0", "$ORIGIN"); break
+    else: print("Hinweis: libgtk4-layer-shell.so.0 nicht gefunden, das Whiteboard bei der Aufnahme braucht es dann vom System.")
     loaders = f"{MULTI}/gdk-pixbuf-2.0/2.10.0/loaders"
     for n in ["svg", "gif", "bmp", "tiff", "ico"]:
         put(f"{loaders}/libpixbufloader-{n}.so", f"usr/lib/gdk-pixbuf-loaders/libpixbufloader-{n}.so", "$ORIGIN/..")

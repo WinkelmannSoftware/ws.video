@@ -43,6 +43,15 @@ pub struct Settings {
     pub cam2_bg_image: String,
     /// AppImage-Datei, für die schon nach dem Eintrag ins Startmenü gefragt wurde
     pub menu_asked: String,
+    /// Whiteboard während der Aufnahme: an/aus, Schritt-Anleitung erstellen, Farbe, Stärke (0..2),
+    /// Ausblenden nach Sekunden (0 = bleibt), Leiste rechts, Abstand der Leiste von oben (Pixel)
+    pub wb_on: bool,
+    pub wb_guide: bool,
+    pub wb_color: String,
+    pub wb_width: u32,
+    pub wb_fade: f64,
+    pub wb_right: bool,
+    pub wb_top: i32,
 }
 
 impl Default for Settings {
@@ -79,6 +88,13 @@ impl Default for Settings {
             cam2_bg_kind: 1,
             cam2_bg_image: String::new(),
             menu_asked: String::new(),
+            wb_on: false,
+            wb_guide: false,
+            wb_color: "#ff3d3d".into(),
+            wb_width: 1,
+            wb_fade: 0.0,
+            wb_right: false,
+            wb_top: 160,
         }
     }
 }

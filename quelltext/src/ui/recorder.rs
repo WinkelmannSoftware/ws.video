@@ -248,7 +248,24 @@ pub struct RecorderUi {
     busy: Cell<bool>,
     loading: Cell<bool>,
     last_opts: RefCell<Option<RecOptions>>,
+    cb_wb: gtk::CheckButton,
+    cb_guide: gtk::CheckButton,
+    dd_fade: gtk::DropDown,
+    wb: RefCell<Option<WbProc>>,
 }
+
+/// Laufende Zeichenebene (eigener Prozess, siehe whiteboard.rs)
+struct WbProc {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    rx: std::sync::mpsc::Receiver<String>,
+    file: std::path::PathBuf,
+    /// letzte bekannte Zeit im Bildschirm-Video (in Pausen bleibt sie stehen)
+    last_t: f64,
+    count: usize,
+}
+
+const FADES: [f64; 4] = [0.0, 3.0, 5.0, 10.0];
 
 struct ControlBar {
     window: gtk::Window,
@@ -363,6 +380,19 @@ impl RecorderUi {
         opts.append(&cb_countdown);
         root.append(&opts);
 
+        // Whiteboard und Schritt-Anleitung
+        let wbrow = hbox(16);
+        let cb_wb = gtk::CheckButton::with_label("Whiteboard: während der Aufnahme auf dem Bildschirm zeichnen");
+        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Die Markierungen werden nicht ins Video gebrannt, sondern als eigene Spuren gespeichert und lassen sich im Editor korrigieren. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel)."));
+        wbrow.append(&cb_wb);
+        let dd_fade = gtk::DropDown::from_strings(&["Markierungen bleiben", "nach 3 s ausblenden", "nach 5 s ausblenden", "nach 10 s ausblenden"]);
+        dd_fade.set_tooltip_text(Some("Ob Markierungen stehen bleiben, bis du sie löschst, oder nach einigen Sekunden von selbst verschwinden"));
+        wbrow.append(&dd_fade);
+        let cb_guide = gtk::CheckButton::with_label("Schritt-Anleitung erstellen");
+        cb_guide.set_tooltip_text(Some("Nach der Aufnahme entsteht aus den Klicks und Nummern eine bebilderte Anleitung (Markdown) im Aufnahmeordner."));
+        wbrow.append(&cb_guide);
+        root.append(&wbrow);
+
         let bottom = hbox(14);
         let status = label("", "ws-dim");
         status.set_wrap(true);
@@ -391,6 +421,7 @@ impl RecorderUi {
             source: RefCell::new(None), source2: RefCell::new(None), cb_follow, follow_box, mon_row, screen2_label, dd_mon1, dd_mon2, mon_names: RefCell::new(vec![]),
             previews: RefCell::new(Previews::default()), recording: RefCell::new(None), bar: RefCell::new(None),
             busy: Cell::new(false), loading: Cell::new(true), last_opts: RefCell::new(None),
+            cb_wb, cb_guide, dd_fade, wb: RefCell::new(None),
         });
 
         // Einstellungen laden
@@ -411,6 +442,9 @@ impl RecorderUi {
             ui.cb_cursor.set_active(s.rec_cursor_data);
             ui.cb_gpu.set_active(s.rec_hardware);
             ui.cb_countdown.set_active(true);
+            ui.cb_wb.set_active(s.wb_on);
+            ui.cb_guide.set_active(s.wb_guide);
+            ui.dd_fade.set_selected(FADES.iter().position(|f| (*f - s.wb_fade).abs() < 0.01).unwrap_or(0) as u32);
         }
         if !hypr::available() && !fake() {
             ui.cb_cursor.set_active(false);
@@ -682,6 +716,9 @@ impl RecorderUi {
         s.rec_follow = self.cb_follow.is_active();
         s.rec_monitor1 = self.monitor_choice(&self.dd_mon1);
         s.rec_monitor2 = self.monitor_choice(&self.dd_mon2);
+        s.wb_on = self.cb_wb.is_active();
+        s.wb_guide = self.cb_guide.is_active();
+        s.wb_fade = FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0);
         s.save();
     }
 
@@ -757,6 +794,8 @@ impl RecorderUi {
                     if let Some(f) = rec.cam_frame() { *bar.cam_surf.borrow_mut() = super::frame_surface(&f); bar.cam_area.queue_draw(); }
                 }
                 if let Some(e) = &rec.error { failed = Some(e.clone()); }
+                let msg = self.pump_whiteboard(rec.screen_time());
+                if let Some(m) = msg { bar.hint.set_text(&m); }
                 if let Some(n) = rec.active_screen() { if !rec.is_paused() && failed.is_none() { bar.hint.set_text(&format!("Zeigt Bildschirm {n}")); } }
             }
             if let Some(e) = failed {
@@ -997,8 +1036,11 @@ impl RecorderUi {
                     let gpu = if r.attempt.on_gpu { "Grafikkarte" } else { "Software" };
                     bar.hint.set_text(&format!("Encoder: {} ({gpu})", r.attempt.encoder));
                 }
+                let dir = r.dir.clone();
+                let screen = opts.screen;
                 *self.last_opts.borrow_mut() = Some(opts);
                 *self.recording.borrow_mut() = Some(r);
+                if screen && self.cb_wb.is_active() { self.start_whiteboard(&dir, &mon_names.0); }
             }
             None => {
                 if let Some(bar) = self.bar.borrow_mut().take() { bar.window.destroy(); }
@@ -1086,6 +1128,7 @@ impl RecorderUi {
             restart.connect_clicked(move |_| {
                 if let Some(u) = w.upgrade() {
                     let rec = u.recording.borrow_mut().take();
+                    u.stop_whiteboard(None);
                     if let Some(r) = rec { r.discard(); }
                     if let Some(bar) = u.bar.borrow_mut().take() { bar.window.destroy(); }
                     super::spawn_local(async move { u.start_recording().await; });
@@ -1117,13 +1160,134 @@ impl RecorderUi {
     pub fn stop_recording(self: &Rc<Self>) {
         let Some(rec) = self.recording.borrow_mut().take() else { return };
         if let Some(bar) = self.bar.borrow().as_ref() { bar.time.set_text("Speichere …"); }
+        let t = rec.screen_time();
+        self.stop_whiteboard(t);
         let result = rec.stop();
+        if self.cb_guide.is_active() && result.screen.is_some() {
+            if let Err(e) = crate::anleitung::create(&result) { eprintln!("ws-video: Schritt-Anleitung: {e}"); }
+        }
         if let Some(bar) = self.bar.borrow_mut().take() { bar.window.destroy(); }
         self.drop_source();
         if let Some(app) = self.app.upgrade() {
             app.window.set_visible(true);
             app.window.present();
             app.recording_finished(result);
+        }
+    }
+}
+
+impl RecorderUi {
+    /// Zeichenebene starten (eigener Prozess mit gtk4-layer-shell)
+    fn start_whiteboard(self: &Rc<Self>, dir: &std::path::Path, monitor: &str) {
+        let set_hint = |t: &str| { if let Some(b) = self.bar.borrow().as_ref() { b.hint.set_text(t); } };
+        let Some(lib) = crate::whiteboard::library() else {
+            set_hint("Whiteboard nicht verfügbar: Bitte das Paket gtk4-layer-shell installieren.");
+            return;
+        };
+        let hidden = crate::whiteboard::hide_from_screencast();
+        if hypr::available() && !hidden {
+            if let Some(r) = self.recording.borrow_mut().as_mut() { r.notes.push("Die Zeichenebene ließ sich nicht vom Mitfilmen ausnehmen; Markierungen können zusätzlich im Video zu sehen sein.".into()); }
+        }
+        let monitor = if !monitor.is_empty() { monitor.to_string() } else { hypr::focused_monitor().unwrap_or_default() };
+        let opts = {
+            let Some(app) = self.app.upgrade() else { return };
+            let s = app.settings.borrow();
+            crate::whiteboard::Opts { monitor, right: s.wb_right, top: s.wb_top, color: s.wb_color.clone(), width: s.wb_width as usize, fade: FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0), draw: false }
+        };
+        let preload = match std::env::var("LD_PRELOAD") { Ok(p) if !p.is_empty() => format!("{}:{p}", lib.display()), _ => lib.display().to_string() };
+        let exe = std::env::current_exe().unwrap_or_else(|_| "ws-video".into());
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--whiteboard-ebene").args(opts.to_args()).env("LD_PRELOAD", preload).env("GDK_BACKEND", "wayland")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => { set_hint(&format!("Whiteboard konnte nicht starten: {e}")); return; }
+        };
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        if let Some(out) = stdout {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for line in std::io::BufReader::new(out).lines() {
+                    let Ok(l) = line else { break };
+                    if tx.send(l).is_err() { break; }
+                }
+            });
+        }
+        let file = dir.join("whiteboard.v1.jsonl");
+        *self.wb.borrow_mut() = Some(WbProc { child, stdin, rx, file, last_t: 0.0, count: 0 });
+        set_hint("Whiteboard bereit: Stift in der Leiste oder „ws-video --whiteboard“ schaltet das Zeichnen ein.");
+    }
+
+    /// Befehl an die Zeichenebene (z. B. „zeichnen“ zum Umschalten)
+    pub fn whiteboard_command(&self, cmd: &str) {
+        use std::io::Write;
+        if let Some(w) = self.wb.borrow_mut().as_mut() {
+            if let Some(i) = w.stdin.as_mut() { let _ = writeln!(i, "{cmd}"); let _ = i.flush(); }
+        }
+    }
+
+    /// Zeilen der Zeichenebene abholen, mit der Aufnahmezeit versehen und in whiteboard.v1.jsonl schreiben.
+    /// Liefert eine Meldung für die Steuerleiste, falls es eine gibt.
+    fn pump_whiteboard(&self, screen_time: Option<f64>) -> Option<String> {
+        let mut wb = self.wb.borrow_mut();
+        let w = wb.as_mut()?;
+        if let Some(t) = screen_time { if t > w.last_t { w.last_t = t; } }
+        let mut msg = None;
+        let mut out = String::new();
+        while let Ok(l) = w.rx.try_recv() {
+            let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&l) else { continue };
+            let op = v.get("op").and_then(|o| o.as_str()).unwrap_or("").to_string();
+            match op.as_str() {
+                "bereit" => {}
+                "fehler" => msg = Some(format!("Whiteboard: {}", v.get("text").and_then(|t| t.as_str()).unwrap_or(""))),
+                "einstellung" => {
+                    if let Some(app) = self.app.upgrade() {
+                        let mut s = app.settings.borrow_mut();
+                        if let Some(c) = v.get("farbe").and_then(|x| x.as_str()) { s.wb_color = c.to_string(); }
+                        if let Some(n) = v.get("staerke").and_then(|x| x.as_u64()) { s.wb_width = n as u32; }
+                        if let Some(x) = v.get("seite").and_then(|x| x.as_str()) { s.wb_right = x == "rechts"; }
+                        if let Some(n) = v.get("oben").and_then(|x| x.as_i64()) { s.wb_top = n as i32; }
+                        s.save();
+                    }
+                }
+                _ => {
+                    // Zeit in Millisekunden des Bildschirm-Videos
+                    if let Some(o) = v.as_object_mut() {
+                        let mut m = serde_json::Map::new();
+                        m.insert("t".into(), serde_json::json!((w.last_t * 1000.0).round()));
+                        for (k, x) in o.iter() { m.insert(k.clone(), x.clone()); }
+                        out.push_str(&serde_json::Value::Object(m).to_string());
+                        out.push('\n');
+                        w.count += 1;
+                    }
+                }
+            }
+        }
+        if !out.is_empty() {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&w.file) { let _ = f.write_all(out.as_bytes()); }
+        }
+        msg
+    }
+
+    /// Zeichenebene beenden; letzte Zeilen mit der Zeit `t` übernehmen
+    fn stop_whiteboard(&self, t: Option<f64>) {
+        if self.wb.borrow().is_none() { return; }
+        self.whiteboard_command("ende");
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let _ = self.pump_whiteboard(t);
+        let Some(mut w) = self.wb.borrow_mut().take() else { return };
+        drop(w.stdin.take());
+        for _ in 0..10 {
+            if matches!(w.child.try_wait(), Ok(Some(_))) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = w.child.kill();
+        let _ = w.child.wait();
+        if w.count > 0 {
+            if let Some(dir) = w.file.parent() { let _ = crate::wsrec::write_own_manifest(dir); }
         }
     }
 }

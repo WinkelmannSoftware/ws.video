@@ -251,6 +251,7 @@ impl App {
         match cmd {
             "stop" => { if let Some(r) = self.recorder.borrow().clone() { r.stop_recording(); } }
             "pause" => { if let Some(r) = self.recorder.borrow().as_ref() { r.toggle_pause(); } }
+            "whiteboard" => { if let Some(r) = self.recorder.borrow().as_ref() { r.whiteboard_command("zeichnen"); } }
             "record" => self.open_recorder(),
             "start" | "toggle" => {
                 let existing = self.recorder.borrow().clone();

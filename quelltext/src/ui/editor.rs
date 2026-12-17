@@ -872,7 +872,10 @@ impl Editor {
             Ok((v, f)) => {
                 self.save();
                 self.refresh_props();
-                self.show_note(&format!("Whiteboard als Version {v} gespeichert: {}. Die ursprüngliche Aufnahme bleibt unverändert.", f.display()));
+                // gibt es schon eine Schritt-Anleitung, bekommt sie eine neue Fassung; die alte bleibt
+                let guide = { let st = self.st.borrow(); crate::anleitung::new_version(&st.project, &f, v) };
+                let extra = match guide { Ok(Some(g)) => format!(" Neue Fassung der Schritt-Anleitung: {}.", g.display()), Err(e) => format!(" Die Schritt-Anleitung konnte nicht erneuert werden: {e}"), _ => String::new() };
+                self.show_note(&format!("Whiteboard als Version {v} gespeichert: {}. Die ursprüngliche Aufnahme bleibt unverändert.{extra}", f.display()));
             }
             Err(e) => {
                 if let Some(w) = self.window() { super::message(&w, "Die Whiteboard-Version konnte nicht gespeichert werden", &e.to_string()); }

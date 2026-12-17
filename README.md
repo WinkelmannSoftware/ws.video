@@ -31,6 +31,10 @@ Schritt für Schritt für jedes System: [ANLEITUNG.md](ANLEITUNG.md). Alle Funkt
 
 Ab 0.10.0 öffnet WS.Video Schulungsaufnahmen aus WS Remote: den Paket-Ordner bzw. dessen `manifest.json` öffnen oder `ws-video pfad/zum/paket` aufrufen. Das Video, die Klicks und das Whiteboard (Pfeile, Rahmen, Text, Freihand, SOP-Symbole) liegen dann als normale Spuren im Projekt und lassen sich schneiden und korrigieren. „Whiteboard-Version“ speichert die Markierungen als neue Version unter `edits/`; die Aufnahme selbst bleibt unverändert. Format und Annahmen: [docs/wsrec-annahmen.md](docs/wsrec-annahmen.md).
 
+## Whiteboard und Schritt-Anleitung bei der Aufnahme
+
+Ab 0.11.0 hat das Aufnahme-Fenster zwei Haken. **Whiteboard** blendet während der Aufnahme eine schmale, senkrechte Werkzeugleiste ein (links oder rechts andockbar, am Griff verschiebbar) mit Laserzeiger, Pfeil, Rahmen, Ellipse, Nummer, SOP-Symbolen, Text, Stift und Textmarker, Farbe, Strichstärke, Rückgängig und Leeren. Gezeichnet wird auf einer eigenen Ebene, die unter Hyprland nicht mitgefilmt wird; die Markierungen landen als `whiteboard.v1.jsonl` in der Aufnahme und sind im Editor wie bei WS-Remote-Aufnahmen bearbeitbar. Zeichnen ein/aus: Stift-Knopf oder `ws-video --whiteboard`. **Schritt-Anleitung** schreibt nach der Aufnahme `anleitung/anleitung.md` mit einem Bild je Klick. Benötigt das Paket `gtk4-layer-shell` (installiert `install.sh`, im AppImage enthalten).
+
 ## Aufbau
 
 | Ordner | Inhalt |

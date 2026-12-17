@@ -1,4 +1,5 @@
 mod annot;
+mod anleitung;
 mod audiofx;
 mod bericht;
 mod crashlog;
@@ -14,6 +15,7 @@ mod selbst;
 mod settings;
 mod sop;
 mod ui;
+mod whiteboard;
 mod wsrec;
 
 use gtk::prelude::*;
@@ -26,6 +28,10 @@ pub const APP_ID: &str = "app.wsvideo.WSVideo";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--whiteboard-ebene").unwrap_or(false) {
+        // Zeichenebene während der Aufnahme (eigener Prozess, siehe whiteboard.rs)
+        std::process::exit(whiteboard::run(&args[2..]));
+    }
     engine::init()?;
     if args.len() >= 4 && args[1] == "--render" {
         // ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]
@@ -267,7 +273,7 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--kuerzel-einrichten") { std::process::exit(kuerzel::setup()); }
     if args.iter().any(|a| a == "--kuerzel-entfernen") { std::process::exit(kuerzel::remove()); }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
+        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
         return Ok(());
     }
     gtk::init()?;
@@ -284,7 +290,7 @@ fn main() -> anyhow::Result<()> {
         let args: Vec<String> = cl.arguments().iter().skip(1).map(|a| a.to_string_lossy().to_string()).collect();
         let cwd = cl.cwd();
         let running = state.borrow().is_some();
-        let control = args.iter().any(|a| a == "--stop" || a == "--pause");
+        let control = args.iter().any(|a| a == "--stop" || a == "--pause" || a == "--whiteboard");
         if control && !running {
             // nichts läuft: ein Tastenkürzel soll das Programm nicht starten
             eprintln!("ws-video: Es läuft gerade keine Aufnahme.");
@@ -304,6 +310,7 @@ fn main() -> anyhow::Result<()> {
             match a.as_str() {
                 "--stop" => app.command("stop"),
                 "--pause" => app.command("pause"),
+                "--whiteboard" => app.command("whiteboard"),
                 "--start" => app.command("start"),
                 "--toggle" => app.command("toggle"),
                 "--record" => { app.command("record"); present = false; }

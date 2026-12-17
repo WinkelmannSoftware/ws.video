@@ -10,6 +10,7 @@ Stand: 17.12.2026 · gelesen: Version **0.9.1** (Branch `claude/project-thread-e
 - **SOP-Symbole** aus Andres Paket (21 Symbole, gleiche IDs wie WS Remote) eingebaut: im Editor unter Anmerkungen → SOP-Symbole, im Whiteboard als `"type":"icon"`.
 - **Schnitt** geht damit sofort mit den vorhandenen Werkzeugen; beim Speichern einer Version wird die Zeit über den Bildschirm-Clip zurückgerechnet.
 - **Annahmen zum Format** stehen im Repo unter `docs/wsrec-annahmen.md`, solange AUFZEICHNUNGSFORMAT.md fehlt. Offene Frage 5 (Unterordner `ws-video/` im Paket) ist so entschieden; die Versionen stehen in `edits/manifest.json`, das Haupt-Manifest bleibt unberührt.
+- **Paket W umgesetzt** (WS.Video 0.11.0, zweiter Pull Request): Haken „Whiteboard“ und „Schritt-Anleitung“ im Aufnahme-Fenster. Senkrechte, schwebende Werkzeugleiste nach Andres Wunsch (links/rechts andockbar, verschiebbar): Laserzeiger, Pfeil, Rahmen, Ellipse, Nummer, SOP-Symbole, Text, Stift, Textmarker, Farbe, Stärke, Ausblenden nach 0/3/5/10 s, Rückgängig, Leeren. Zeichenebene über gtk4-layer-shell mit Hyprland-Regel `no_screen_share` (nicht mitgefilmt). Speichert `whiteboard.v1.jsonl` im wsrec-Format; Schritt-Anleitung als `anleitung/anleitung.md` mit Bild je Klick und Fenstertitel. Geprüft unter Sway ohne Bildschirm; echte Hyprland-Prüfung nur bei Andre.
 - Noch offen in 0.10.0: Griffe an Pfeil-Enden, Freihand neu zeichnen im Editor (kommt mit dem Zeichenfenster aus Paket W), Anzeige der Marker aus `events.jsonl`.
 
 ## 1. Was vorhanden ist
@@ -86,6 +87,16 @@ Ziel: Schulungsvideos auch ohne WS Remote aufnehmen. Im Aufnahme-Fenster gibt es
 - **Schätzung:** 3,5 bis 4,5 Tage: Zeichenfenster und Werkzeuge 1,5, Aufzeichnen ins Format 0,5, Schritt-Anleitung 1 bis 1,5, Tests und Feinschliff 0,5 bis 1.
 - **Einordnung:** nach dem 31.12., im Januar 2027 vor V3/V4, als WS.Video 0.11.0 (Schnitt/Export dann 0.12.0). Vorher passt es nicht in den Dezemberplan, und es setzt V1/V2 voraus.
 
+
+### Arbeitspaket B – Bausteine im Whiteboard (Wunsch Andre, 17.12., 10:21 Uhr)
+Ziel: Während Schulungen und Entwicklungsmeetings Inhalte live ins Video legen, die später jeder nachvollziehen kann. Vorlage: Andres Bausteinleiste (Bild `bausteine-vorlage.png` im Projektordner).
+- **Bausteine als andockbare Karten auf der Zeichenebene:** Überschrift, Notiz, Bild, Video, To-do-Liste (abhakbar), Link, Datei, Farbmuster; dazu Planung (Konzept/Test, Projekt, Spalte, Board) und einfache Formen (Raute, Wolke, Gruppe) mit Verbindungslinien. Eine Karte kann Unterbausteine haben (z. B. „Aufgaben“, „Entscheidungen“).
+- **Im Video:** Jede Karte und jede Änderung (Text, Haken gesetzt, verschoben) wird mit Zeit ins `whiteboard.v1.jsonl` geschrieben (neuer Typ `"card"`). Im Editor erscheinen sie als Spur, bearbeitbar wie die übrigen Markierungen.
+- **Hinweise zum Herausschneiden:** Baustein „Hinweis für den Schnitt“ (z. B. „hier kürzen“, „Idee: Beispiel zeigen“). Er ist im Video unsichtbar, setzt aber eine Marke in der Zeitleiste; V3 bietet dann „Bereich bis zum nächsten Hinweis herausschneiden“.
+- **Export für WS Productivity:** Board-Stand am Ende als `board.json` und `board.md` (Überschriften, Notizen, offene To-dos, Entscheidungen mit Zeitstempel im Video). Das genaue Importformat von WS Productivity fehlt noch.
+- **Gemeinsam im Team über WS Remote:** WS.Video schreibt dasselbe Format; die gemeinsame Bearbeitung in Echtzeit gehört in WS Remote (anderes Repo, nicht in diesem Projekt). WS.Video kann dann jede Version öffnen.
+- **Schätzung:** 5 bis 7 Tage (Karten und Leiste 2–3, Format und Editor 1,5, Schnitt-Hinweise 0,5–1, Export 1). **Einordnung:** nach Schnitt/Export, als WS.Video 0.13.0 (Februar 2027).
+
 ## 5. Offene Fragen an Andre
 
 1. Bitte `AUFZEICHNUNGSFORMAT.md` und `ws-video/ENTWICKLUNG.md` in den Projektordner hochladen (Pfad `ws-remote-video/…`). Ohne sie bleiben Feldnamen, Objektarten und Abnahmekriterien Annahmen.
@@ -96,3 +107,4 @@ Ziel: Schulungsvideos auch ohne WS Remote aufnehmen. Im Aufnahme-Fenster gibt es
 6. Darf PR #1 (0.9.1) zusammengeführt werden, damit V1 darauf aufbaut?
 7. Auf welchem System läuft der Gesamttest am 31.12.?
 8. Paket W: In welcher Sprache ist WS Remote geschrieben? Davon hängt ab, ob der Zeichenteil aus R3 übernommen werden kann.
+9. Paket B: Welches Importformat hat WS Productivity (JSON, Markdown, Schnittstelle)?

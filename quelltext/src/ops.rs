@@ -157,6 +157,19 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String)
             }
         }
     }
+    // Whiteboard der Aufnahme (Zeit = ms im Bildschirm-Video): eigene Spuren ganz oben
+    if let Some(sc) = &r.screen {
+        let f = r.dir.join("whiteboard.v1.jsonl");
+        if let Ok(lines) = crate::wsrec::read_jsonl(&f) {
+            let shift = (sc.offset - t0).max(0.0);
+            let vdur = p.clips.iter().filter(|c| c.path == sc.path).map(|c| c.media_duration).fold(0.0, f64::max);
+            let tm = crate::wsrec::TimeMap::default();
+            let pass = crate::wsrec::add_whiteboard(&mut p, &lines, &tm, "", vdur * 1000.0 + 1.0, vdur, shift, &r.dir.join("symbole"));
+            if r.dir.join(crate::wsrec::MANIFEST).exists() {
+                p.wsrec = Some(crate::wsrec::Link { package: r.dir.to_string_lossy().to_string(), version: 1, monitor: String::new(), time: tm, screen: sc.path.clone(), passthrough: pass });
+            }
+        }
+    }
     // Ohne Bildschirm ist die erste Kamera das Hauptbild: Kamera 2 muss dann darüber liegen.
     if !has_screen {
         if let (Some(a), Some(b)) = (p.tracks.iter().position(|t| t.name == "Kamera 2"), p.tracks.iter().position(|t| t.name == "Kamera")) {

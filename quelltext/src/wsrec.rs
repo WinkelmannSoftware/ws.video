@@ -175,7 +175,10 @@ fn id_of(v: &Value) -> String {
 }
 
 /// Objektarten, die WS.Video darstellen und bearbeiten kann
-pub fn known_kind(k: &str) -> bool { matches!(k, "arrow" | "line" | "rect" | "rectangle" | "ellipse" | "circle" | "text" | "pen" | "freehand" | "stroke" | "marker" | "icon" | "symbol") }
+pub fn known_kind(k: &str) -> bool { matches!(k, "arrow" | "line" | "rect" | "rectangle" | "ellipse" | "circle" | "text" | "pen" | "freehand" | "stroke" | "marker" | "icon" | "symbol" | "pointer") }
+
+/// Kennung eines Laserpunkts (Zeiger-Werkzeug) im Feld `wb_icon` des Clips
+pub const POINTER: &str = "@zeiger";
 
 pub fn read_jsonl(path: &Path) -> anyhow::Result<Vec<Value>> {
     let s = std::fs::read_to_string(path)?;
@@ -363,6 +366,23 @@ pub fn clip_from_state(st: &Value, w: f64, h: f64, sym_dir: &Path) -> Option<Cli
             c.h = d;
             c.wb_marker = true;
         }
+        "pointer" => {
+            // Laserpunkt: kleiner leuchtender Kreis; seine Bewegung wird beim Einlesen zu Animationen
+            let p = pt(st, "pos")?;
+            let d = (num(st, "size").unwrap_or(0.012) * h * 2.2).max(10.0);
+            c.kind = Kind::Shape;
+            c.shape = Shape::Ellipse;
+            c.name = "Whiteboard: Zeiger".into();
+            let k = crate::model::parse_color(&color);
+            c.fill = crate::model::color_hex(k.0, k.1, k.2, 0.85);
+            c.stroke = "#ffffffcc".into();
+            c.stroke_w = (d * 0.08).max(1.5);
+            c.x = p.0 * w - d / 2.0;
+            c.y = p.1 * h - d / 2.0;
+            c.w = d;
+            c.h = d;
+            c.wb_icon = POINTER.into();
+        }
         "icon" | "symbol" => {
             // SOP-Symbol: Mittelpunkt und Größe (Anteil der Monitorhöhe)
             let id = s(st, "icon")?;
@@ -427,6 +447,11 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
             m.insert("size".into(), n5(c.font_size / h));
             m.insert("color".into(), json!(c.color));
             if crate::model::parse_color(&c.fill).3 > 0.0 { m.insert("fill".into(), json!(c.fill)); }
+        }
+        Kind::Shape if c.wb_icon == POINTER => {
+            m.insert("type".into(), json!("pointer"));
+            m.insert("pos".into(), json!([round5(x + cw / 2.0), round5(y + ch / 2.0)]));
+            m.insert("color".into(), json!(c.fill.get(..7).unwrap_or("#ff3d3d")));
         }
         Kind::Image if !c.wb_icon.is_empty() => {
             m.insert("type".into(), json!("icon"));
@@ -641,35 +666,7 @@ pub fn build_project(pkg: &Package, screen: Option<MediaItem>, audio: Option<Med
     if let Some(f) = version_file(&pkg.dir, m, version) {
         if f.exists() {
             let lines = read_jsonl(&f)?;
-            let (sp, pass) = spans(&lines, &monitor, end_ms);
-            passthrough = pass;
-            let (w, h) = (p.width as f64, p.height as f64);
-            let sym_dir = pkg.dir.join(PROJECT_DIR).join("symbole");
-            let mut wb_tracks: Vec<u64> = Vec::new();
-            let mut sp = sp;
-            sp.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap());
-            for s in sp {
-                let Some(mut c) = clip_from_state(&s.state, w, h, &sym_dir) else { continue };
-                let start = crate::ops::snap_frame(tm.to_video(s.from), fps);
-                let end = crate::ops::snap_frame(tm.to_video(s.to).min(video_end.max(tm.to_video(s.from) + 0.1)), fps);
-                let dur = (end - start).max(1.0 / fps.max(1) as f64);
-                c.start = start;
-                c.duration = dur;
-                c.id = p.new_id();
-                // erste Whiteboard-Spur ohne Überschneidung, sonst eine neue darüber
-                let free = |p: &Project, tid: u64| !p.clips.iter().any(|o| o.track == tid && o.start < start + dur - 1e-6 && o.end() > start + 1e-6);
-                let track = match wb_tracks.iter().copied().find(|t| free(&p, *t)) {
-                    Some(t) => t,
-                    None => {
-                        let n = wb_tracks.len() + 1;
-                        let t = p.add_track(&if n == 1 { WB_TRACK.to_string() } else { format!("{WB_TRACK} {n}") });
-                        wb_tracks.push(t);
-                        t
-                    }
-                };
-                c.track = track;
-                p.clips.push(c);
-            }
+            passthrough = add_whiteboard(&mut p, &lines, &tm, &monitor, end_ms, video_end, 0.0, &pkg.dir.join(PROJECT_DIR).join("symbole"));
         }
     }
     while p.tracks.len() < 2 {
@@ -678,6 +675,77 @@ pub fn build_project(pkg: &Package, screen: Option<MediaItem>, audio: Option<Med
     }
     p.wsrec = Some(Link { package: pkg.dir.to_string_lossy().to_string(), version, monitor, time: tm, screen: screen_path, passthrough });
     Ok(p)
+}
+
+/// Whiteboard-Zeilen als Clips auf eigene Spuren „Whiteboard …“ legen. `shift` verschiebt alles auf der
+/// Zeitleiste (Sekunden), `video_end` begrenzt die Dauer. Liefert die nicht dargestellten Zeilen.
+pub fn add_whiteboard(p: &mut Project, lines: &[Value], tm: &TimeMap, monitor: &str, end_ms: f64, video_end: f64, shift: f64, sym_dir: &Path) -> Vec<Value> {
+    let fps = p.fps.max(1);
+    let (sp, pass) = spans(lines, monitor, end_ms);
+    let (w, h) = (p.width as f64, p.height as f64);
+    let mut wb_tracks: Vec<u64> = Vec::new();
+    let mut sp = sp;
+    sp.sort_by(|a, b| a.from.partial_cmp(&b.from).unwrap());
+    // Laserpunkt: alle Zustände eines Zeigers werden ein Clip, die Bewegung Animationen ohne Übergang
+    let mut ptr_clip: std::collections::HashMap<String, u64> = Default::default();
+    for s in sp {
+        if s.state.get("type").and_then(|t| t.as_str()) == Some("pointer") {
+            if let Some(&cid) = ptr_clip.get(&s.id) {
+                let from = tm.to_video(s.from) + shift;
+                let to = crate::ops::snap_frame(tm.to_video(s.to).min(video_end) + shift, fps);
+                if let (Some(n), Some(c)) = (clip_from_state(&s.state, w, h, sym_dir), p.clip_mut(cid)) {
+                    c.anims.push(crate::model::Anim { t: from - c.start, dur: 0.04, x: n.x, y: n.y, w: n.w, h: n.h });
+                    if to > c.end() { c.duration = to - c.start; }
+                }
+                continue;
+            }
+        }
+        let Some(mut c) = clip_from_state(&s.state, w, h, sym_dir) else { continue };
+        let from = tm.to_video(s.from);
+        let start = crate::ops::snap_frame(from + shift, fps);
+        let end = crate::ops::snap_frame(tm.to_video(s.to).min(video_end.max(from + 0.1)) + shift, fps);
+        let dur = (end - start).max(1.0 / fps as f64);
+        c.start = start;
+        c.duration = dur;
+        c.id = p.new_id();
+        // erste Whiteboard-Spur ohne Überschneidung, sonst eine neue darüber
+        let free = |p: &Project, tid: u64| !p.clips.iter().any(|o| o.track == tid && o.start < start + dur - 1e-6 && o.end() > start + 1e-6);
+        let track = match wb_tracks.iter().copied().find(|t| free(p, *t)) {
+            Some(t) => t,
+            None => {
+                let n = wb_tracks.len() + 1;
+                let t = p.add_track(&if n == 1 { WB_TRACK.to_string() } else { format!("{WB_TRACK} {n}") });
+                wb_tracks.push(t);
+                t
+            }
+        };
+        c.track = track;
+        if c.wb_icon == POINTER { ptr_clip.insert(s.id.clone(), c.id); }
+        p.clips.push(c);
+    }
+    pass
+}
+
+/// Eigene Aufnahme von WS.Video mit Whiteboard: Manifest schreiben, damit der Ordner auch ein wsrec-Paket ist
+/// (gleiche Bearbeitung und Versionen wie bei Aufnahmen aus WS Remote).
+pub fn write_own_manifest(dir: &Path) -> anyhow::Result<()> {
+    let mut files = Map::new();
+    if dir.join("bildschirm.mkv").exists() { files.insert("screen".into(), json!("bildschirm.mkv")); }
+    if dir.join("whiteboard.v1.jsonl").exists() { files.insert("whiteboard".into(), json!("whiteboard.v1.jsonl")); }
+    if dir.join("mauszeiger.json").exists() { files.insert("cursor".into(), json!("mauszeiger.json")); }
+    let m = json!({
+        "format": "wsrec",
+        "format_version": 1,
+        "title": dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+        "created": now_iso(),
+        "producer": format!("WS.Video {}", crate::VERSION),
+        "files": files,
+        "whiteboard": {"version": 1, "file": "whiteboard.v1.jsonl"},
+    });
+    let p = dir.join(MANIFEST);
+    if p.exists() { return Ok(()); }
+    std::fs::write(&p, serde_json::to_string_pretty(&m)?)?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -712,6 +780,21 @@ pub fn whiteboard_lines(p: &Project, link: &Link, end_ms: f64) -> (Vec<Value>, V
         } else { c.wb_id.clone() };
         let a = project_to_rec(p, link, c.start).round();
         let b = project_to_rec(p, link, c.end()).round();
+        if c.wb_icon == POINTER && !c.anims.is_empty() {
+            // Bewegung des Zeigers: je Animation ein neuer Zustand
+            let mut times: Vec<(f64, (f64, f64))> = vec![(c.start, ((c.x + c.w / 2.0) / w, (c.y + c.h / 2.0) / h))];
+            let mut an = c.anims.clone();
+            an.sort_by(|x, y| x.t.partial_cmp(&y.t).unwrap());
+            for a in &an { times.push((c.start + a.t, ((a.x + a.w / 2.0) / w, (a.y + a.h / 2.0) / h))); }
+            for (k, (t, pos)) in times.iter().enumerate() {
+                let ta = project_to_rec(p, link, *t).round();
+                let tb = times.get(k + 1).map(|n| project_to_rec(p, link, n.0).round()).unwrap_or(b);
+                let mut s2 = st.clone();
+                s2.insert("pos".into(), json!([round5(pos.0), round5(pos.1)]));
+                items.push((id.clone(), ta, tb.max(ta + 1.0), s2));
+            }
+            continue;
+        }
         items.push((id, a, b.max(a + 1.0), st));
     }
     items.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.partial_cmp(&y.1).unwrap()));
@@ -800,6 +883,8 @@ pub fn save_version(p: &mut Project) -> anyhow::Result<(u32, PathBuf)> {
 /// Paket öffnen: vorhandene Projektdatei von WS.Video im Paket, sonst neu aus dem Paket bauen und speichern.
 pub fn open_package(dir: &Path) -> anyhow::Result<(Project, PathBuf)> {
     let pkg = Package::open(dir)?;
+    // eigene Aufnahme von WS.Video: Die Projektdatei liegt direkt im Ordner
+    if let Some(pf) = crate::ui::project_file_in(dir) { return Ok((Project::load(&pf)?, pf)); }
     let pf = pkg.project_file();
     if pf.exists() { return Ok((Project::load(&pf)?, pf)); }
     let m = &pkg.manifest;

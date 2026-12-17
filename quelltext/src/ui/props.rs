@@ -71,7 +71,7 @@ pub struct Props {
     a_gate: gtk::Scale, a_bass: gtk::Scale, a_treble: gtk::Scale, a_status: gtk::Label,
     text: gtk::TextView, font: gtk::FontDialogButton, font_size: gtk::SpinButton, bold: gtk::ToggleButton, italic: gtk::ToggleButton, align: gtk::DropDown, text_color: gtk::ColorDialogButton, outline: gtk::SpinButton, outline_color: gtk::ColorDialogButton, sel_color: gtk::ColorDialogButton, gfont: gtk::Entry, b_gfont: gtk::Button,
     fill: gtk::ColorDialogButton, stroke: gtk::ColorDialogButton, stroke_w: gtk::SpinButton,
-    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton,
+    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton, arrow_curve: gtk::Scale, hand: gtk::CheckButton,
     blur: gtk::Scale, pixelate: gtk::CheckButton,
     s_look: gtk::Box, brightness: gtk::Scale, contrast: gtk::Scale, saturation: gtk::Scale, temperature: gtk::Scale, vignette: gtk::Scale, flip_h: gtk::CheckButton, flip_v: gtk::CheckButton,
     cur_show: gtk::CheckButton, cur_scale: gtk::Scale, cur_smooth: gtk::Scale, cur_hl: gtk::CheckButton, cur_hl_color: gtk::ColorDialogButton,
@@ -360,6 +360,10 @@ impl Props {
         row(&s_arrow, "Richtung", &arrow_dir);
         let arrow_head = gtk::CheckButton::with_label("Pfeilspitze");
         s_arrow.append(&arrow_head);
+        let arrow_curve = scale(-100.0, 100.0, 1.0);
+        row(&s_arrow, "Bogen", &arrow_curve);
+        let hand = gtk::CheckButton::with_label("Wie von Hand gezeichnet");
+        s_colors.append(&hand);
 
         let s_blur = section(&root, "Weichzeichner");
         let blur = scale(5.0, 100.0, 1.0);
@@ -432,7 +436,7 @@ impl Props {
             title, name, time_info, x, y, w, h, opacity, crop, shape, radius, border, border_color, shadow, border_row, b_circle: b_circle.clone(),
             chroma, chroma_color, chroma_tol, fade_in, fade_out, fade_in_kind, fade_out_kind, anim_list, volume, muted, volume_label,
             a_denoise, a_lowcut, a_compress, a_normalize, a_voice, a_gate, a_bass, a_treble, a_status,
-            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, blur, pixelate,
+            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, arrow_curve, hand, blur, pixelate,
             s_look, brightness, contrast, saturation, temperature, vignette, flip_h, flip_v,
             cur_show, cur_scale, cur_smooth, cur_hl, cur_hl_color, cur_clicks, cur_click_color, cur_monitor, cur_info,
             proj_size, proj_w, proj_h, proj_fps,
@@ -551,6 +555,8 @@ impl Props {
         bind!(p.stroke_w, connect_value_changed, "stroke_w", |w, c, st| c.stroke_w = w.value());
         bind!(p.arrow_dir, connect_selected_notify, "arrow_dir", |w, c, st| c.arrow_dir = w.selected() as i32);
         bind!(p.arrow_head, connect_toggled, "arrow_head", |w, c, st| c.arrow_head = w.is_active());
+        bind!(p.arrow_curve, connect_value_changed, "curve", |w, c, st| c.curve = w.value() / 100.0);
+        bind!(p.hand, connect_toggled, "hand", |w, c, st| c.hand = w.is_active());
         bind!(p.blur, connect_value_changed, "blur", |w, c, st| c.blur = w.value() / 100.0);
         bind!(p.font, connect_font_desc_notify, "font", |w, c, st| { if let Some(f) = w.font_desc().and_then(|d| d.family()) { c.font = f.to_string(); } });
         bind!(p.cur_show, connect_toggled, "cur_show", |w, c, st| { if let Some(k) = c.cursor.as_mut() { k.show = w.is_active(); } });
@@ -875,6 +881,7 @@ impl Props {
                 vis(&self.s_text, c.kind == Kind::Text);
                 vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow | Kind::Stroke));
                 vis(&self.s_arrow, c.kind == Kind::Arrow);
+                self.hand.set_visible(matches!(c.kind, Kind::Arrow | Kind::Shape));
                 vis(&self.s_blur, c.kind == Kind::Blur);
                 vis(&self.s_look, visual && c.kind != Kind::Blur);
                 self.pixelate.set_active(c.pixelate);
@@ -949,6 +956,8 @@ impl Props {
                 self.stroke_w.set_value(c.stroke_w);
                 self.arrow_dir.set_selected(c.arrow_dir.clamp(0, 3) as u32);
                 self.arrow_head.set_active(c.arrow_head);
+                self.arrow_curve.set_value(c.curve * 100.0);
+                self.hand.set_active(c.hand);
                 self.blur.set_value(c.blur * 100.0);
                 if let Some(k) = &c.cursor {
                     self.cur_show.set_active(k.show);

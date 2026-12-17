@@ -34,6 +34,7 @@ fn main() -> anyhow::Result<()> {
     }
     engine::init()?;
     if args.len() >= 4 && args[1] == "--render" {
+        fonts::add_handwriting();
         // ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]
         // auch ein wsrec-Paket (Aufnahme aus WS Remote) lässt sich direkt ausgeben
         let p = match wsrec::package_dir(std::path::Path::new(&args[2])) {
@@ -365,6 +366,7 @@ fn main() -> anyhow::Result<()> {
         glib::ExitCode::SUCCESS
     });
     fonts::add_bundled();
+    fonts::add_handwriting();
     let code = gapp.run();
     // Ordentliches Ende vermerken. (Früher hing das an `is_registered`, das nach `run` aber schon wieder falsch
     // ist: Deshalb galt jedes normale Schließen beim nächsten Start als Absturz.)

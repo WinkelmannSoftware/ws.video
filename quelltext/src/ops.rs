@@ -395,6 +395,159 @@ pub fn add_annotation(p: &mut Project, kind: Kind, shape: Shape, t: f64) -> u64 
     id
 }
 
+/// Fertige Markierungen im Stil der Schulungsvorlagen: `note` (Notizzettel in Handschrift), `curved` (gebogener Pfeil),
+/// `circle` (handgezeichneter Kreis), `tip` (Hinweis-Banner unten), `step` (Schrittnummer im Kreis).
+pub fn add_preset(p: &mut Project, preset: &str, t: f64) -> Option<u64> {
+    let (cw, ch) = (p.width as f64, p.height as f64);
+    let k = ch / 1080.0;
+    let (kind, shape) = match preset {
+        "note" | "tip" | "step" => (Kind::Text, Shape::Rounded),
+        "curved" => (Kind::Arrow, Shape::Rect),
+        "circle" => (Kind::Shape, Shape::Ellipse),
+        _ => return None,
+    };
+    let id = add_annotation(p, kind, shape, t);
+    let n_steps = p.clips.iter().filter(|c| c.wb_marker).count();
+    let c = p.clip_mut(id)?;
+    match preset {
+        "note" => {
+            c.name = "Notizzettel".into();
+            c.text = "Hier klicken!".into();
+            c.font = crate::fonts::HAND.into();
+            c.bold = true;
+            c.font_size = (64.0 * k).round();
+            c.color = "#d6223b".into();
+            c.fill = "#fff3b0".into();
+            c.radius = 0.12;
+            c.w = (cw * 0.22).round();
+            c.h = (120.0 * k).round();
+            c.shadow = true;
+        }
+        "tip" => {
+            c.name = "Hinweis-Banner".into();
+            c.text = "💡  Tipp: Hier steht der Hinweis für die Zuschauer.".into();
+            c.font_size = (34.0 * k).round();
+            c.color = "#ffffff".into();
+            c.fill = "#0b1d26ee".into();
+            c.stroke = "#00e676".into();
+            c.stroke_w = (2.0 * k).round();
+            c.radius = 0.25;
+            c.align = 1;
+            c.w = (cw * 0.62).round();
+            c.h = (96.0 * k).round();
+            c.x = ((cw - c.w) / 2.0).round();
+            c.y = (ch - c.h - 60.0 * k).round();
+            c.shadow = true;
+        }
+        "step" => {
+            c.name = format!("Schritt {}", n_steps + 1);
+            c.text = (n_steps + 1).to_string();
+            c.wb_marker = true;
+            c.bold = true;
+            c.font_size = (40.0 * k).round();
+            c.color = "#ffffff".into();
+            c.fill = "#1e6bff".into();
+            c.stroke = "#ffffff".into();
+            c.stroke_w = (4.0 * k).round();
+            c.shape = Shape::Ellipse;
+            c.w = (64.0 * k).round();
+            c.h = c.w;
+            c.x = ((cw - c.w) / 2.0).round();
+            c.y = ((ch - c.h) / 2.0).round();
+            c.shadow = true;
+        }
+        "curved" => {
+            c.name = "Pfeil (gebogen)".into();
+            c.curve = -0.22;
+            c.stroke_w = (10.0 * k).round();
+            c.fill = "#ff2d55".into();
+        }
+        _ => {
+            c.name = "Kreis (Handschrift)".into();
+            c.hand = true;
+            c.fill = "#00000000".into();
+            c.stroke = "#ff2d55".into();
+            c.stroke_w = (7.0 * k).round();
+            c.h = (ch * 0.12).round();
+            c.y = ((ch - c.h) / 2.0).round();
+            c.shadow = false;
+        }
+    }
+    Some(id)
+}
+
+/// Lupe: vergrößerter Ausschnitt des Videos `src` um den Punkt (`fx`, `fy`) der Arbeitsfläche, als runde Kopie
+/// mit Rahmen, dazu ein Ring um die Stelle. Liefert die ID der Lupe.
+pub fn add_magnifier(p: &mut Project, src: u64, fx: f64, fy: f64, t: f64) -> Option<u64> {
+    let s = p.clip(src)?.clone();
+    if s.kind != Kind::Video || s.w <= 0.0 || s.h <= 0.0 { return None; }
+    let k = p.height as f64 / 1080.0;
+    let t = snap_frame(t.max(s.start), p.fps);
+    let dur = 4.0f64.min(s.end() - t).max(0.5);
+    // Ausschnitt in Arbeitsflächen-Pixeln: Quadrat mit 1/9 der Höhe, auf 2,5-fache Größe
+    let r = (p.height as f64 / 18.0).max(20.0);
+    let d = (r * 2.0 * 2.5).round();
+    // Arbeitsfläche -> Quelle (Anteile), mit bestehendem Zuschnitt
+    let (vw, vh) = (1.0 - s.crop[0] - s.crop[2], 1.0 - s.crop[1] - s.crop[3]);
+    let u = |px: f64| s.crop[0] + ((px - s.x) / s.w).clamp(0.0, 1.0) * vw;
+    let v = |py: f64| s.crop[1] + ((py - s.y) / s.h).clamp(0.0, 1.0) * vh;
+    let (u0, u1, v0, v1) = (u(fx - r), u(fx + r), v(fy - r), v(fy + r));
+    let track = { let n = p.tracks.len() + 1; p.add_track(&format!("Spur {n}")) };
+    let lid = p.new_id();
+    let mut lens = s.clone();
+    lens.id = lid;
+    lens.track = track;
+    lens.name = "Lupe".into();
+    lens.start = t;
+    lens.duration = dur;
+    lens.inpoint = s.inpoint + (t - s.start);
+    lens.crop = [u0, v0, 1.0 - u1, 1.0 - v1];
+    lens.shape = Shape::Ellipse;
+    lens.border = (6.0 * k).round();
+    lens.border_color = "#00a86b".into();
+    lens.shadow = true;
+    lens.volume = 0.0;
+    lens.muted = true;
+    lens.has_audio = false;
+    lens.anims.clear();
+    lens.cursor = None;
+    lens.fade_in = 0.3;
+    lens.fade_out = 0.3;
+    lens.w = d;
+    lens.h = d;
+    // rechts oberhalb der Stelle, innerhalb der Fläche
+    lens.x = (fx + r * 2.0).min(p.width as f64 - d - 20.0 * k).max(20.0 * k).round();
+    lens.y = (fy - d - r).max(20.0 * k).min(p.height as f64 - d - 20.0 * k).round();
+    let (lx, ly) = (lens.x + d / 2.0, lens.y + d / 2.0);
+    p.clips.push(lens);
+    // Ring um die Stelle und Verbindungslinie zur Lupe
+    let rid = add_annotation(p, Kind::Shape, Shape::Ellipse, t);
+    if let Some(c) = p.clip_mut(rid) {
+        c.name = "Lupe: Ring".into();
+        c.duration = dur;
+        c.x = (fx - r).round(); c.y = (fy - r).round(); c.w = (r * 2.0).round(); c.h = c.w;
+        c.fill = "#00000000".into(); c.stroke = "#00a86b".into(); c.stroke_w = (4.0 * k).round(); c.shadow = false;
+        c.fade_in = 0.3; c.fade_out = 0.3;
+    }
+    let aid = add_annotation(p, Kind::Arrow, Shape::Rect, t);
+    if let Some(c) = p.clip_mut(aid) {
+        // vom Ring zum Rand der Lupe
+        let (dx, dy) = (lx - fx, ly - fy);
+        let l = (dx * dx + dy * dy).sqrt().max(1.0);
+        let (ax, ay) = (fx + dx / l * r, fy + dy / l * r);
+        let (bx, by) = (lx - dx / l * d / 2.0, ly - dy / l * d / 2.0);
+        c.name = "Lupe: Linie".into();
+        c.duration = dur;
+        c.arrow_head = false;
+        c.x = ax.min(bx).round(); c.y = ay.min(by).round();
+        c.w = (bx - ax).abs().max(1.0).round(); c.h = (by - ay).abs().max(1.0).round();
+        c.arrow_dir = match (bx >= ax, by >= ay) { (true, true) => 0, (true, false) => 1, (false, false) => 2, (false, true) => 3 };
+        c.fill = "#00a86b".into(); c.stroke_w = (4.0 * k).round(); c.shadow = false;
+        c.fade_in = 0.3; c.fade_out = 0.3;
+    }
+    Some(lid)
+}
+
 /// SOP-Symbol (Bild aus `file`) am Zeitpunkt `t` einfügen, Mitte der Arbeitsfläche, oberste freie Spur.
 pub fn add_symbol(p: &mut Project, id: &str, file: &str, t: f64) -> u64 {
     let cid = add_annotation(p, Kind::Shape, Shape::Rect, t);

@@ -346,6 +346,7 @@ pub fn setup(ed: &Rc<Editor>) {
                 return;
             }
             if button != 1 { return; }
+            if tool == Tool::Lupe { e.place_magnifier(px, py); return; }
             // Griffe des ausgewählten Clips
             if sel.len() == 1 {
                 let c = e.st.borrow().project.clip(sel[0]).cloned();

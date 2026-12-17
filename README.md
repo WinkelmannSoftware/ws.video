@@ -39,6 +39,10 @@ Ab 0.11.0 hat das Aufnahme-Fenster zwei Haken. **Whiteboard** blendet während d
 
 Ab 0.12.0 zeigt das Zeitlineal Marken: gelb für Kapitel, rot für Hinweise zum Schnitt. Marker aus WS Remote (`events.jsonl`) kommen automatisch mit. `M` setzt oder entfernt eine Kapitelmarke am Abspielkopf, `Umschalt + M` einen Hinweis für den Schnitt, `,` und `.` springen zur vorigen bzw. nächsten Marke. Rechtsklick auf eine Marke: umbenennen, Art wechseln, löschen oder **bis zur nächsten Marke herausschneiden**. Markierungen, die über eine Schnittstelle reichen, werden gekürzt statt zerteilt. Beim Export entstehen auf Wunsch `.kapitel.txt` (für YouTube) und `.kapitel.vtt`; Schulungsaufnahmen landen standardmäßig im Paket unter `exports/`. Eine Whiteboard-Version nach dem Schnitt hält die behaltenen Abschnitte (`keep_ms`) und die Marken fest.
 
+## Markierungen im Schulungsstil
+
+Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel in Handschrift, gebogener Pfeil, handgezeichneter Kreis, Schrittnummer, Hinweis-Banner und eine **Lupe** (Stelle in der Vorschau anklicken, der Ausschnitt erscheint vergrößert im Kreis mit Ring und Linie). Pfeile haben einen Regler „Bogen“, Pfeile und Formen den Schalter „Wie von Hand gezeichnet“. Auf der Zeichenebene bei der Aufnahme sind Pfeile leicht gebogen, Ellipsen handgezeichnet und Text wird zum Notizzettel. Zeiger aus WS Remote mit `author` bekommen ein Namensschild. Die Handschrift Caveat (SIL Open Font License, `paket/schriften/`) liegt im Programm.
+
 ## Aufbau
 
 | Ordner | Inhalt |

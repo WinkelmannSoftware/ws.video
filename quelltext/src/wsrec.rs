@@ -179,6 +179,8 @@ pub fn known_kind(k: &str) -> bool { matches!(k, "arrow" | "line" | "rect" | "re
 
 /// Kennung eines Laserpunkts (Zeiger-Werkzeug) im Feld `wb_icon` des Clips
 pub const POINTER: &str = "@zeiger";
+/// Namensschild, das einem Zeiger folgt (wird aus `author` erzeugt und nicht als eigenes Objekt gespeichert)
+pub const NAME_TAG: &str = "@name";
 
 pub fn read_jsonl(path: &Path) -> anyhow::Result<Vec<Value>> {
     let s = std::fs::read_to_string(path)?;
@@ -295,6 +297,8 @@ pub fn clip_from_state(st: &Value, w: f64, h: f64, sym_dir: &Path) -> Option<Cli
             c.arrow_head = k == "arrow" && st.get("head").and_then(|v| v.as_bool()).unwrap_or(true);
             c.fill = color;
             c.stroke_w = width_px(st, h);
+            c.curve = num(st, "curve").unwrap_or(0.0).clamp(-1.0, 1.0);
+            c.hand = s(st, "style").as_deref() == Some("hand");
         }
         "rect" | "rectangle" | "ellipse" | "circle" => {
             let r = quad(st, "rect")?;
@@ -310,11 +314,13 @@ pub fn clip_from_state(st: &Value, w: f64, h: f64, sym_dir: &Path) -> Option<Cli
             c.stroke = color;
             c.fill = s(st, "fill").unwrap_or_else(|| "#00000000".into());
             c.stroke_w = width_px(st, h);
+            c.hand = s(st, "style").as_deref() == Some("hand");
         }
         "text" => {
             c.kind = Kind::Text;
             c.name = "Whiteboard: Text".into();
             c.text = s(st, "text").unwrap_or_default();
+            if s(st, "font").as_deref() == Some("hand") { c.font = crate::fonts::HAND.into(); c.name = "Whiteboard: Notiz".into(); }
             c.font_size = (num(st, "size").unwrap_or(0.03) * h).max(8.0).round();
             c.color = color;
             c.fill = s(st, "fill").unwrap_or_else(|| "#00000000".into());
@@ -405,6 +411,10 @@ pub fn clip_from_state(st: &Value, w: f64, h: f64, sym_dir: &Path) -> Option<Cli
     }
     c.shadow = false;
     c.bold = true;
+    if let Some(a) = s(st, "author").filter(|a| !a.trim().is_empty()) {
+        c.name = format!("{} ({a})", c.name);
+        c.wb_author = a;
+    }
     Some(c)
 }
 
@@ -424,6 +434,13 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
             m.insert("to".into(), json!([round5(b.0), round5(b.1)]));
             m.insert("color".into(), json!(c.fill));
             m.insert("width".into(), width);
+            if c.curve != 0.0 { m.insert("curve".into(), json!(round5(c.curve))); }
+            if c.hand { m.insert("style".into(), json!("hand")); }
+        }
+        Kind::Shape if c.wb_icon == POINTER => {
+            m.insert("type".into(), json!("pointer"));
+            m.insert("pos".into(), json!([round5(x + cw / 2.0), round5(y + ch / 2.0)]));
+            m.insert("color".into(), json!(c.fill.get(..7).unwrap_or("#ff3d3d")));
         }
         Kind::Shape => {
             m.insert("type".into(), json!(if c.shape == Shape::Ellipse { "ellipse" } else { "rect" }));
@@ -432,6 +449,7 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
             if crate::model::parse_color(&c.fill).3 > 0.0 { m.insert("fill".into(), json!(c.fill)); }
             if c.shape == Shape::Rounded { m.insert("radius".into(), json!(round5(c.radius))); }
             m.insert("width".into(), width);
+            if c.hand { m.insert("style".into(), json!("hand")); }
         }
         Kind::Text if c.wb_marker => {
             m.insert("type".into(), json!("marker"));
@@ -447,11 +465,7 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
             m.insert("size".into(), n5(c.font_size / h));
             m.insert("color".into(), json!(c.color));
             if crate::model::parse_color(&c.fill).3 > 0.0 { m.insert("fill".into(), json!(c.fill)); }
-        }
-        Kind::Shape if c.wb_icon == POINTER => {
-            m.insert("type".into(), json!("pointer"));
-            m.insert("pos".into(), json!([round5(x + cw / 2.0), round5(y + ch / 2.0)]));
-            m.insert("color".into(), json!(c.fill.get(..7).unwrap_or("#ff3d3d")));
+            if c.font.starts_with(crate::fonts::HAND) { m.insert("font".into(), json!("hand")); }
         }
         Kind::Image if !c.wb_icon.is_empty() => {
             m.insert("type".into(), json!("icon"));
@@ -469,6 +483,7 @@ pub fn state_from_clip(c: &Clip, w: f64, h: f64, monitor: &str) -> Option<Map<St
         _ => return None,
     }
     if !monitor.is_empty() { m.insert("monitor".into(), json!(monitor)); }
+    if !c.wb_author.is_empty() { m.insert("author".into(), json!(c.wb_author)); }
     Some(m)
 }
 
@@ -766,6 +781,29 @@ pub fn add_whiteboard(p: &mut Project, lines: &[Value], tm: &TimeMap, monitor: &
         if c.wb_icon == POINTER { ptr_clip.insert(s.id.clone(), c.id); }
         p.clips.push(c);
     }
+    // Namensschild unter jedem Zeiger mit Namen (z. B. „Jana“), folgt seiner Bewegung
+    let ids: Vec<u64> = ptr_clip.values().copied().collect();
+    for pid in ids {
+        let Some(pc) = p.clip(pid).cloned() else { continue };
+        if pc.wb_author.is_empty() { continue; }
+        let k = h / 1080.0;
+        let fs = (22.0 * k).round().max(10.0);
+        let tw = (pc.wb_author.chars().count() as f64 * fs * 0.62 + fs * 1.2).round();
+        let th = (fs * 1.7).round();
+        let (dx, dy) = (pc.w * 0.8, pc.h * 0.9);
+        let id = p.new_id();
+        let fill = pc.fill.get(..7).unwrap_or("#1e6bff").to_string();
+        let tag = Clip {
+            id, kind: Kind::Text, name: format!("Name: {}", pc.wb_author), text: pc.wb_author.clone(), font_size: fs, bold: true,
+            color: "#ffffff".into(), fill, shape: Shape::Rounded, radius: 0.35, align: 1,
+            start: pc.start, duration: pc.duration, x: pc.x + dx, y: pc.y + dy, w: tw, h: th,
+            anims: pc.anims.iter().map(|a| crate::model::Anim { x: a.x + dx, y: a.y + dy, w: tw, h: th, ..a.clone() }).collect(),
+            wb_icon: NAME_TAG.into(), wb_author: pc.wb_author.clone(), track: 0, ..Default::default()
+        };
+        let free = |p: &Project, tid: u64| !p.clips.iter().any(|o| o.track == tid && o.start < tag.start + tag.duration - 1e-6 && o.end() > tag.start + 1e-6);
+        let track = match wb_tracks.iter().copied().find(|t| free(p, *t)) { Some(t) => t, None => { let n = wb_tracks.len() + 1; let t = p.add_track(&format!("{WB_TRACK} {n}")); wb_tracks.push(t); t } };
+        p.clips.push(Clip { track, ..tag });
+    }
     pass
 }
 
@@ -823,6 +861,7 @@ pub fn whiteboard_lines(p: &Project, link: &Link, end_ms: f64) -> (Vec<Value>, V
     let mut items: Vec<(String, f64, f64, Map<String, Value>)> = Vec::new();
     for c in &p.clips {
         if !matches!(c.kind, Kind::Arrow | Kind::Shape | Kind::Text | Kind::Stroke) && c.wb_icon.is_empty() { continue; }
+        if c.wb_icon == NAME_TAG { continue; }
         let Some(st) = state_from_clip(c, w, h, &link.monitor) else { continue };
         let id = if c.wb_id.is_empty() {
             let id = format!("wv{}", c.id);
@@ -1076,6 +1115,60 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "0:00 Anfang\n0:03 a\n0:05 c\n");
         assert!(std::fs::read_to_string(dir.join("video.kapitel.vtt")).unwrap().starts_with("WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nAnfang"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zeiger_mit_namen() {
+        let lines: Vec<Value> = [
+            r##"{"t":1000,"op":"add","id":"z","type":"pointer","pos":[0.5,0.5],"color":"#00a86b","author":"Jana"}"##,
+            r##"{"t":2000,"op":"update","id":"z","pos":[0.6,0.5]}"##,
+            r##"{"t":3000,"op":"remove","id":"z"}"##,
+            r##"{"t":1000,"op":"add","id":"r","type":"ellipse","rect":[0.1,0.1,0.2,0.1],"author":"André","style":"hand"}"##,
+        ].iter().map(|s| serde_json::from_str(s).unwrap()).collect();
+        let mut p = Project { width: 1920, height: 1080, tracks: vec![], ..Default::default() };
+        add_whiteboard(&mut p, &lines, &TimeMap::default(), "", 10000.0, 10.0, 0.0, Path::new("/tmp"));
+        let tag = p.clips.iter().find(|c| c.wb_icon == NAME_TAG).unwrap();
+        assert_eq!(tag.text, "Jana");
+        assert_eq!(tag.anims.len(), 1);
+        let ptr = p.clips.iter().find(|c| c.wb_icon == POINTER).unwrap();
+        assert!((tag.anims[0].x - ptr.anims[0].x - ptr.w * 0.8).abs() < 1e-6);
+        let r = p.clips.iter().find(|c| c.kind == Kind::Shape && c.wb_icon.is_empty()).unwrap();
+        assert!(r.hand && r.wb_author == "André" && r.name.contains("André"));
+        let link = Link { monitor: String::new(), ..Default::default() };
+        let (out, _) = whiteboard_lines(&p, &link, 10000.0);
+        assert!(!out.iter().any(|l| l["text"] == "Jana"));
+        assert!(out.iter().any(|l| l["type"] == "pointer" && l["author"] == "Jana"));
+        assert!(out.iter().any(|l| l["type"] == "ellipse" && l["author"] == "André" && l["style"] == "hand"));
+    }
+
+    #[test]
+    fn vorlagen_und_lupe() {
+        let mut p = Project { width: 1280, height: 720, ..Default::default() };
+        let t = p.add_track("Bildschirm");
+        let vid = p.new_id();
+        p.clips.push(Clip { id: vid, track: t, kind: Kind::Video, name: "Bildschirm".into(), path: std::env::var("WS_TEST_VIDEO").unwrap_or_default(), start: 0.0, duration: 12.0, media_duration: 12.0, has_video: true, src_w: 1280, src_h: 720, x: 0.0, y: 0.0, w: 1280.0, h: 720.0, ..Default::default() });
+        for pre in ["note", "curved", "circle", "step", "tip"] { assert!(crate::ops::add_preset(&mut p, pre, 1.0).is_some(), "{pre}"); }
+        let lens = crate::ops::add_magnifier(&mut p, vid, 400.0, 300.0, 1.0).unwrap();
+        let l = p.clip(lens).unwrap();
+        assert_eq!(l.shape, Shape::Ellipse);
+        assert!((l.w - l.h).abs() < 1e-6);
+        // Ausschnitt: Quadrat von 80 px um (400, 300) in einem 1280x720-Bild
+        assert!((l.crop[0] - 360.0 / 1280.0).abs() < 1e-6 && (l.crop[1] - 260.0 / 720.0).abs() < 1e-6);
+        assert!(l.x + l.w <= 1280.0 && l.y >= 0.0);
+        assert_eq!(p.clips.iter().filter(|c| c.wb_marker).count(), 1);
+        // Stil bleibt beim Hin und Zurück über das Whiteboard-Format erhalten
+        let arrow = p.clips.iter().find(|c| c.kind == Kind::Arrow && c.curve != 0.0).unwrap();
+        let st = state_from_clip(arrow, 1280.0, 720.0, "").unwrap();
+        assert_eq!(st["curve"], json!(-0.22));
+        let back = clip_from_state(&Value::Object(st), 1280.0, 720.0, Path::new("/tmp")).unwrap();
+        assert_eq!(back.curve, -0.22);
+        let circ = p.clips.iter().find(|c| c.hand).unwrap();
+        assert_eq!(state_from_clip(circ, 1280.0, 720.0, "").unwrap()["style"], json!("hand"));
+        let note = p.clips.iter().find(|c| c.font == crate::fonts::HAND).unwrap();
+        let st = state_from_clip(note, 1280.0, 720.0, "").unwrap();
+        assert_eq!(st["font"], json!("hand"));
+        assert_eq!(clip_from_state(&Value::Object(st), 1280.0, 720.0, Path::new("/tmp")).unwrap().font, crate::fonts::HAND);
+        if let Ok(out) = std::env::var("WS_TEST_OUT") { p.save(Path::new(&out)).unwrap(); }
     }
 
     #[test]

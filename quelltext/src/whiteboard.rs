@@ -190,6 +190,11 @@ pub fn draw_object(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
             let (ux, uy) = ((bx - ax) / len, (by - ay) / len);
             let head = if ty == "arrow" { (lw * 3.2).min(len * 0.6) } else { 0.0 };
             cr.set_source_rgba(c.0, c.1, c.2, c.3);
+            let (curve, hand) = (fnum(st, "curve", 0.0), fs(st, "style") == "hand");
+            if curve != 0.0 || hand {
+                crate::annot::curved_arrow(cr, (ax, ay), (bx, by), lw, curve, ty == "arrow", hand);
+                return;
+            }
             cr.set_line_width(lw);
             cr.move_to(ax, ay);
             cr.line_to(bx - ux * head * 0.8, by - uy * head * 0.8);
@@ -206,6 +211,16 @@ pub fn draw_object(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
         "rect" | "ellipse" => {
             let Some(r) = f4(st, "rect") else { return };
             let (x, y, rw, rh) = (r[0] * w, r[1] * h, r[2] * w, r[3] * h);
+            if fs(st, "style") == "hand" {
+                let fill = fs(st, "fill");
+                if !fill.is_empty() {
+                    crate::annot::shape_path(cr, if ty == "ellipse" { crate::model::Shape::Ellipse } else { crate::model::Shape::Rect }, x, y, rw, rh, 0.0);
+                    let f = col(&fill); cr.set_source_rgba(f.0, f.1, f.2, f.3); let _ = cr.fill();
+                }
+                cr.set_source_rgba(c.0, c.1, c.2, c.3);
+                crate::annot::hand_shape(cr, ty == "ellipse", x, y, rw, rh, lw);
+                return;
+            }
             crate::annot::shape_path(cr, if ty == "ellipse" { crate::model::Shape::Ellipse } else { crate::model::Shape::Rect }, x, y, rw, rh, 0.0);
             let fill = fs(st, "fill");
             if !fill.is_empty() { let f = col(&fill); cr.set_source_rgba(f.0, f.1, f.2, f.3); let _ = cr.fill_preserve(); }
@@ -239,8 +254,9 @@ pub fn draw_object(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
         "text" => {
             let p = f4(st, "rect").map(|r| (r[0], r[1])).or_else(|| f2(st, "pos")).unwrap_or((0.1, 0.1));
             let size = fnum(st, "size", 0.03) * h;
+            let hand = fs(st, "font") == "hand";
             let layout = pangocairo::functions::create_layout(cr);
-            let mut fd = gtk::pango::FontDescription::from_string("Sans Bold");
+            let mut fd = gtk::pango::FontDescription::from_string(if hand { "Caveat Bold" } else { "Sans Bold" });
             fd.set_absolute_size(size * gtk::pango::SCALE as f64);
             layout.set_font_description(Some(&fd));
             layout.set_text(&fs(st, "text"));
@@ -248,9 +264,22 @@ pub fn draw_object(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
             let fill = fs(st, "fill");
             if !fill.is_empty() {
                 let f = col(&fill);
-                crate::ui::rounded_rect(cr, p.0 * w - size * 0.3, p.1 * h - size * 0.15, tw as f64 + size * 0.6, th as f64 + size * 0.3, size * 0.25);
+                let pad = if hand { size * 0.6 } else { size * 0.3 };
+                if hand {
+                    // Notizzettel: weicher Schatten darunter
+                    crate::ui::rounded_rect(cr, p.0 * w - pad + 3.0, p.1 * h - pad * 0.6 + 5.0, tw as f64 + pad * 2.0, th as f64 + pad * 1.2, size * 0.2);
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
+                    let _ = cr.fill();
+                }
+                crate::ui::rounded_rect(cr, p.0 * w - pad, p.1 * h - pad * if hand { 0.6 } else { 0.5 }, tw as f64 + pad * 2.0, th as f64 + pad * if hand { 1.2 } else { 1.0 }, size * if hand { 0.2 } else { 0.25 });
                 cr.set_source_rgba(f.0, f.1, f.2, f.3);
                 let _ = cr.fill();
+            }
+            if hand {
+                cr.move_to(p.0 * w, p.1 * h);
+                cr.set_source_rgba(c.0, c.1, c.2, c.3);
+                pangocairo::functions::show_layout(cr, &layout);
+                return;
             }
             cr.move_to(p.0 * w, p.1 * h);
             pangocairo::functions::layout_path(cr, &layout);
@@ -436,12 +465,15 @@ impl Board {
                 m.insert("type".into(), json!("arrow"));
                 m.insert("from".into(), json!([r5(a.0), r5(a.1)]));
                 m.insert("to".into(), json!([r5(b.0), r5(b.1)]));
+                // leicht gebogen, Bogen nach oben
+                m.insert("curve".into(), json!(if b.0 >= a.0 { -0.18 } else { 0.18 }));
             }
             Tool::Rect | Tool::Ellipse => {
                 let (x, y, w, h) = (a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs());
                 if w < 0.005 && h < 0.005 { return None; }
                 m.insert("type".into(), json!(if t == Tool::Rect { "rect" } else { "ellipse" }));
                 m.insert("rect".into(), json!([r5(x), r5(y), r5(w), r5(h)]));
+                if t == Tool::Ellipse { m.insert("style".into(), json!("hand")); } else { m.insert("radius".into(), json!(0.08)); }
             }
             Tool::Pen | Tool::Marker => {
                 if pts.is_empty() { return None; }
@@ -474,6 +506,7 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     crate::fonts::add_bundled();
+    crate::fonts::add_handwriting();
     let opts = Opts::from_args(args);
     let css = gtk::CssProvider::new();
     css.load_from_data(".wb-canvas, .wb-canvas > * { background: transparent; }
@@ -829,9 +862,12 @@ pub fn run(args: &[String]) -> i32 {
                                 m.insert("type".into(), json!("text"));
                                 m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
                                 m.insert("text".into(), json!(t));
-                                m.insert("size".into(), json!(0.03));
-                                m.insert("color".into(), json!(b.color()));
-                                m.insert("fill".into(), json!("#000000aa"));
+                                // Notizzettel in Handschrift; weiße Schrift wäre auf Gelb unlesbar
+                                let c = b.color();
+                                m.insert("size".into(), json!(0.04));
+                                m.insert("font".into(), json!("hand"));
+                                m.insert("color".into(), json!(if c.eq_ignore_ascii_case("#ffffff") { "#d6223b".to_string() } else { c }));
+                                m.insert("fill".into(), json!("#fff3b0"));
                                 b.add(m);
                             }
                         }
@@ -945,7 +981,9 @@ pub fn run(args: &[String]) -> i32 {
                     // zum Prüfen ohne Maus: einige Markierungen setzen
                     "beispiel" => {
                         let m = |v: Value| v.as_object().cloned().unwrap_or_default();
-                        b.add(m(json!({"type": "arrow", "from": [0.15, 0.2], "to": [0.32, 0.38], "color": b.color(), "width": b.width()})));
+                        b.add(m(json!({"type": "arrow", "from": [0.15, 0.2], "to": [0.32, 0.38], "color": b.color(), "width": b.width(), "curve": -0.18})));
+                        b.add(m(json!({"type": "ellipse", "rect": [0.62, 0.62, 0.16, 0.08], "color": "#ff3d6e", "width": b.width(), "style": "hand"})));
+                        b.add(m(json!({"type": "text", "pos": [0.76, 0.45], "text": "Hier klicken!", "size": 0.045, "font": "hand", "color": "#d6223b", "fill": "#fff3b0"})));
                         b.add(m(json!({"type": "rect", "rect": [0.33, 0.36, 0.18, 0.1], "color": "#ffd23d", "width": b.width()})));
                         b.add(m(json!({"type": "marker", "pos": [0.52, 0.35], "label": "1", "color": "#00e676", "size": 0.05})));
                         b.add(m(json!({"type": "icon", "icon": "ws-warning", "pos": [0.7, 0.25], "size": 0.07})));

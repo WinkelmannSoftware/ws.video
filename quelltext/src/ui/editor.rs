@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool { Select, Hand, Crop }
+pub enum Tool { Select, Hand, Crop, Lupe }
 
 pub struct State {
     pub project: Project,
@@ -195,6 +195,21 @@ impl Editor {
             b.set_child(Some(&h));
             ann_page.append(&b);
             ann_btns.push((b, kind, shape, icon));
+        }
+        // Schulung: fertige Markierungen im Stil der Vorlagen (Handschrift, gebogene Pfeile, Lupe)
+        let pre_title = label("Schulung", "ws-h");
+        pre_title.set_halign(gtk::Align::Start);
+        pre_title.set_margin_top(10);
+        ann_page.append(&pre_title);
+        let mut pre_btns = Vec::new();
+        for (icon, name, preset) in [("text", "Notizzettel (Handschrift)", "note"), ("arrow", "Pfeil, gebogen", "curved"), ("ellipse", "Kreis, handgezeichnet", "circle"), ("number", "Schrittnummer", "step"), ("text", "Hinweis-Banner", "tip"), ("zoom", "Lupe (Stelle vergrößern)", "lupe")] {
+            let b = gtk::Button::new();
+            let h = hbox(10);
+            h.append(&icons::widget(icon, 20));
+            h.append(&gtk::Label::new(Some(name)));
+            b.set_child(Some(&h));
+            ann_page.append(&b);
+            pre_btns.push((b, preset));
         }
         // SOP-Symbole (gleiche Symbole wie in WS Remote): Stempel für Schulungsvideos und das Whiteboard
         let sym_title = label("SOP-Symbole", "ws-h");
@@ -663,6 +678,10 @@ impl Editor {
         for (b, id) in sym_btns {
             let weak = Rc::downgrade(&ed);
             b.connect_clicked(move |_| { if let Some(e) = weak.upgrade() { e.add_symbol(id); } });
+        }
+        for (b, preset) in pre_btns {
+            let weak = Rc::downgrade(&ed);
+            b.connect_clicked(move |_| { if let Some(e) = weak.upgrade() { e.add_preset(preset); } });
         }
         for (b, kind, shape, icon) in ann_btns {
             let weak = Rc::downgrade(&ed);
@@ -1476,6 +1495,41 @@ impl Editor {
         self.select(Some(new_id), false);
         self.set_tool(Tool::Select);
         if self.st.borrow().project.duration() > 0.0 { let ph = self.st.borrow().playhead; self.seek(ph); }
+    }
+
+    /// Fertige Markierung (siehe `ops::add_preset`) am Abspielkopf; „lupe“ wartet auf einen Klick in die Vorschau.
+    pub fn add_preset(&self, preset: &str) {
+        if preset == "lupe" {
+            self.set_tool(Tool::Lupe);
+            self.show_note("Lupe: Klicke in der Vorschau auf die Stelle, die vergrößert werden soll. Esc bricht ab.");
+            return;
+        }
+        let t = self.st.borrow().playhead;
+        let mut new_id = None;
+        self.edit(|p| { new_id = ops::add_preset(p, preset, t); });
+        self.select(new_id, false);
+        self.set_tool(Tool::Select);
+        let ph = self.st.borrow().playhead;
+        self.seek(ph);
+    }
+
+    /// Lupe an der Stelle (Projektpixel) des Videos unter dem Abspielkopf anlegen.
+    pub fn place_magnifier(&self, x: f64, y: f64) {
+        let (t, src) = {
+            let st = self.st.borrow();
+            let t = st.playhead;
+            let screen = st.project.wsrec.as_ref().map(|l| l.screen.clone()).unwrap_or_default();
+            let under: Vec<&Clip> = st.project.visual_clips_at(t).into_iter().filter(|c| c.kind == Kind::Video && c.name != "Lupe" && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h).collect();
+            let src = under.iter().find(|c| !screen.is_empty() && c.path == screen).or(under.last()).map(|c| c.id);
+            (t, src)
+        };
+        self.set_tool(Tool::Select);
+        let Some(src) = src else { self.show_note("An dieser Stelle liegt kein Video. Die Lupe vergrößert einen Ausschnitt des Bildschirmvideos."); return };
+        let mut new_id = None;
+        self.edit(|p| { new_id = ops::add_magnifier(p, src, x, y, t); });
+        self.select(new_id, false);
+        self.seek(t);
+        self.show_note("Lupe angelegt. Größe und Platz lassen sich wie bei jedem Clip ändern, der Ausschnitt unter „Zuschnitt“.");
     }
 
     /// SOP-Symbol am Abspielkopf einfügen. Das Bild kommt in den Projektordner (symbole/), damit das Projekt vollständig bleibt.

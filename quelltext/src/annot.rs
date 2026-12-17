@@ -124,8 +124,87 @@ fn arrow_points(c: &Clip, pad: f64) -> ((f64, f64), (f64, f64)) {
     }
 }
 
+/// Gebogener oder handgezeichneter Pfeil von `a` nach `b` mit der aktuellen Farbe.
+/// `curve` biegt ihn seitlich (Anteil der Länge), `hand` zeichnet eine offene Spitze wie mit dem Stift.
+pub fn curved_arrow(cr: &cairo::Context, a: (f64, f64), b: (f64, f64), lw: f64, curve: f64, head: bool, hand: bool) {
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1.0);
+    let (ux, uy) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+    let (nx, ny) = (-uy, ux);
+    // Kontrollpunkt der quadratischen Kurve
+    let k = (a.0 + (b.0 - a.0) / 2.0 + nx * curve * len, a.1 + (b.1 - a.1) / 2.0 + ny * curve * len);
+    let tl = ((b.0 - k.0).powi(2) + (b.1 - k.1).powi(2)).sqrt().max(1.0);
+    let (tx, ty) = ((b.0 - k.0) / tl, (b.1 - k.1) / tl);
+    let hl = if head { (lw * if hand { 4.2 } else { 3.6 }).min(len * 0.5) } else { 0.0 };
+    // Schaft endet bei gefüllter Spitze etwas vor dem Ziel
+    let e = if head && !hand { (b.0 - tx * hl * 0.7, b.1 - ty * hl * 0.7) } else { b };
+    cr.new_path();
+    cr.set_line_width(lw);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.move_to(a.0, a.1);
+    // quadratisch -> kubisch
+    let c1 = (a.0 + 2.0 / 3.0 * (k.0 - a.0), a.1 + 2.0 / 3.0 * (k.1 - a.1));
+    let c2 = (e.0 + 2.0 / 3.0 * (k.0 - e.0), e.1 + 2.0 / 3.0 * (k.1 - e.1));
+    cr.curve_to(c1.0, c1.1, c2.0, c2.1, e.0, e.1);
+    let _ = cr.stroke();
+    if !head { return; }
+    let (px, py) = (-ty, tx);
+    let w = if hand { 0.62 } else { 0.5 };
+    let l = (b.0 - tx * hl + px * hl * w, b.1 - ty * hl + py * hl * w);
+    let r = (b.0 - tx * hl - px * hl * w, b.1 - ty * hl - py * hl * w);
+    if hand {
+        cr.move_to(l.0, l.1);
+        cr.line_to(b.0, b.1);
+        cr.line_to(r.0, r.1);
+        let _ = cr.stroke();
+    } else {
+        // schlanke Spitze mit leicht eingezogenem Ende
+        let m = (b.0 - tx * hl * 0.72, b.1 - ty * hl * 0.72);
+        cr.move_to(b.0, b.1);
+        cr.line_to(l.0, l.1);
+        cr.line_to(m.0, m.1);
+        cr.line_to(r.0, r.1);
+        cr.close_path();
+        let _ = cr.fill();
+    }
+}
+
+/// Handgezeichneter Kreis bzw. Rahmen: leicht schwankend, das Ende läuft über den Anfang hinaus.
+pub fn hand_shape(cr: &cairo::Context, ellipse: bool, x: f64, y: f64, w: f64, h: f64, lw: f64) {
+    let pi = std::f64::consts::PI;
+    cr.new_path();
+    cr.set_line_width(lw);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+    if ellipse {
+        let (cx, cy, rx, ry) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+        let n = 64;
+        let (a0, a1) = (-0.55 * pi, 1.62 * pi);
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let ang = a0 + (a1 - a0) * t;
+            // Radius wächst zum Ende hin etwas, wie ein schneller Strich
+            let k = 1.0 + 0.06 * (t - 0.5) + 0.015 * (ang * 3.0).sin();
+            let (px, py) = (cx + rx * k * ang.cos(), cy + ry * k * ang.sin());
+            if i == 0 { cr.move_to(px, py); } else { cr.line_to(px, py); }
+        }
+    } else {
+        let j = (w.min(h) * 0.02).min(lw);
+        cr.move_to(x - j, y + j * 0.5);
+        cr.line_to(x + w + j, y - j * 0.3);
+        cr.line_to(x + w - j * 0.4, y + h + j);
+        cr.line_to(x + j * 0.3, y + h - j * 0.2);
+        cr.line_to(x + j * 0.2, y - j * 1.6);
+    }
+    let _ = cr.stroke();
+}
+
 fn draw_arrow(cr: &cairo::Context, c: &Clip, pad: f64, fill_only_path: bool) {
     let (a, b) = arrow_points(c, pad);
+    if c.curve != 0.0 || c.hand {
+        curved_arrow(cr, a, b, c.stroke_w.max(2.0), c.curve, c.arrow_head, c.hand);
+        return;
+    }
     let lw = c.stroke_w.max(2.0);
     let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1.0);
     let (ux, uy) = ((b.0 - a.0) / len, (b.1 - a.1) / len);
@@ -196,10 +275,11 @@ pub fn fit_text_height(c: &mut Clip) -> bool {
 
 /// Zeichnet eine Anmerkung in eine PNG-Datei (mit Zwischenspeicher).
 pub fn render(c: &Clip) -> Option<Rendered> {
-    let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 };
+    let bulge = if c.kind == Kind::Arrow { c.curve.abs() * (c.w * c.w + c.h * c.h).sqrt() / 2.0 + c.stroke_w * 2.0 } else if c.hand { c.stroke_w * 2.0 + c.w.min(c.h) * 0.06 } else { 0.0 };
+    let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 } + bulge.ceil();
     let key = format!(
-        "v6|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
-        c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
+        "v7|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
+        c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
     );
     let path = cache_dir().join(format!("a{:016x}.png", hash_str(&key)));
     let rendered = Rendered { path: path.to_string_lossy().to_string(), pad };
@@ -212,6 +292,22 @@ pub fn render(c: &Clip) -> Option<Rendered> {
         let stroke = parse_color(&c.stroke);
         let col = parse_color(&c.color);
         match c.kind {
+            Kind::Shape if c.hand => {
+                let ell = c.shape == Shape::Ellipse;
+                if c.shadow {
+                    if let Some(s) = shadow_surface(sw, sh, 6, 0.55, &|k| { k.translate(0.0, 5.0); hand_shape(k, ell, pad, pad, c.w, c.h, c.stroke_w.max(2.0)); }) {
+                        let _ = cr.set_source_surface(&s, 0.0, 0.0);
+                        let _ = cr.paint();
+                    }
+                }
+                if fill.3 > 0.0 {
+                    shape_path(&cr, c.shape, pad, pad, c.w, c.h, c.radius);
+                    cr.set_source_rgba(fill.0, fill.1, fill.2, fill.3);
+                    let _ = cr.fill();
+                }
+                cr.set_source_rgba(stroke.0, stroke.1, stroke.2, stroke.3);
+                hand_shape(&cr, ell, pad, pad, c.w, c.h, c.stroke_w.max(2.0));
+            }
             Kind::Shape => {
                 if c.shadow {
                     if let Some(s) = shadow_surface(sw, sh, 8, 0.55, &|k| { shape_path(k, c.shape, pad, pad + 6.0, c.w, c.h, c.radius); let _ = k.fill(); }) {

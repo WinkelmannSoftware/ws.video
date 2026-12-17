@@ -97,3 +97,12 @@ Jeder Eintrag einer Whiteboard-Version kann zusätzlich enthalten:
 
 - `keep_ms`: behaltene Abschnitte der Aufnahme in Aufnahmezeit, in Abspielreihenfolge, z. B. `[[0, 3000], [5000, 24000]]`. Fehlt das Feld, ist die Aufnahme ungeschnitten.
 - `marks`: Marken in Aufnahmezeit, z. B. `[{"t": 14000, "label": "Dialog offen"}, {"t": 9000, "label": "Hier kürzen", "cut": true}]`.
+
+### Stil und Personen (ab 0.13.0)
+
+Zusätzliche, freiwillige Felder in `whiteboard.v1.jsonl`, die WS.Video liest und beim Speichern erhält:
+
+- `curve` (Pfeil, Linie): Bogen als Anteil der Länge, -1 bis 1, 0 = gerade.
+- `style: "hand"` (Pfeil, Rechteck, Ellipse): wie von Hand gezeichnet.
+- `font: "hand"` (Text): Handschrift (Notizzettel).
+- `author` (alle Objekte): wer die Markierung gesetzt hat. Ein Zeiger (`type: "pointer"`) mit `author` bekommt in WS.Video ein Namensschild.

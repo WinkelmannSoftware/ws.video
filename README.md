@@ -52,6 +52,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Bausteine und Module ab 0.16.0
+
+- **Verschieben** (Hand, Taste V): jedes Teil lässt sich ziehen und rastet magnetisch an Kanten anderer Teile ein. Was aneinander andockt, wird ein Modul und bewegt sich gemeinsam. Umschalt+Ziehen löst ein Teil aus dem Modul.
+- Text hat keinen Hintergrund mehr (dunkler Rand für Lesbarkeit). Text, Nummern und Symbole in einem Kreis oder Rahmen gehören zu dessen Modul; gefüllte Kreise und Rahmen liegen immer im Hintergrund.
+- Eine Pfeilspitze, die auf einer Form endet, rastet an deren Rand ein und gehört zu ihrem Modul.
+- Projektkarte aus Bausteinen: Überschrift, Notiz, To-do-Liste, Bild, Video, Link, Datei, Farben, Verbindung, in jeder Reihenfolge und beliebig oft. Jeder neue Baustein dockt unter dem aktuellen an; „Neues Modul“ beginnt ein eigenes. Das Feld öffnet sich direkt neben der Leiste.
+
 ## Projektkarten (Bausteine)
 
 Ab 0.14.0 gibt es Projektkarten mit Überschrift, Kennzeichnung (z. B. „Privat“), Notizen, Abschnitten und Aufgaben zum Abhaken. Bei der Aufnahme öffnet der Karten-Knopf in der Werkzeugleiste ein Feld zum Anlegen und Abhaken; im Editor steht die Karte unter Anmerkungen → Schulung, ihr Inhalt wird im Textfeld bearbeitet:

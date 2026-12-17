@@ -135,11 +135,12 @@ pub fn hide_from_screencast() -> bool {
 // Einstellungen und Werkzeuge
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool { Pointer, Arrow, Rect, Ellipse, Pen, Marker, Number, Symbol, Text, Fill }
+pub enum Tool { Pointer, Arrow, Rect, Ellipse, Pen, Marker, Number, Symbol, Text, Fill, Move }
 
 impl Tool {
     /// Werkzeug, Symbol der Leiste, Bezeichnung, Taste
-    pub const ALL: [(Tool, &'static str, &'static str, &'static str); 10] = [
+    pub const ALL: [(Tool, &'static str, &'static str, &'static str); 11] = [
+        (Tool::Move, "hand", "Verschieben: Teile rasten magnetisch ein und docken an, angedockte Teile bewegen sich gemeinsam (Umschalt = einzeln abdocken)", "V"),
         (Tool::Pointer, "laser", "Zeiger (Laserpunkt, verschwindet von selbst)", "Z"),
         (Tool::Arrow, "arrow", "Pfeil", "P"),
         (Tool::Rect, "rect", "Einrahmen", "R"),
@@ -207,6 +208,93 @@ fn f2(v: &Value, k: &str) -> Option<(f64, f64)> { let a = v.get(k)?.as_array()?;
 fn f4(v: &Value, k: &str) -> Option<[f64; 4]> { let a = v.get(k)?.as_array()?; Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?]) }
 fn fs(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string() }
 fn fnum(v: &Value, k: &str, d: f64) -> f64 { v.get(k).and_then(|x| x.as_f64()).unwrap_or(d) }
+fn r5(v: f64) -> f64 { (v * 100000.0).round() / 100000.0 }
+
+/// Abstand zwischen angedockten Bausteinen (Anteil der Bildhöhe)
+pub const DOCK_GAP: f64 = 0.004;
+/// Fangbereich der Magnete (Anteil der Bildgröße)
+const SNAP: f64 = 0.015;
+
+fn kind_name(k: &str) -> &'static str {
+    match k { "head" => "Überschrift", "note" => "Notiz", "task" => "To-do-Liste", "img" => "Bild", "vid" => "Video", "link" => "Link", "file" => "Datei", "col" => "Farben", "con" => "Verbindung", _ => "Baustein" }
+}
+fn kind_color(k: &str) -> &'static str {
+    match k { "head" => "#00e676", "task" => "#39ff14", "note" => "#ffd23d", "img" | "vid" => "#00b8ff", "link" | "file" => "#b388ff", "col" => "#ff6a00", _ => "#00c853" }
+}
+
+/// Umriss eines Objekts (x, y, b, h als Anteil), für Treffer und Magnete
+fn obj_bbox(st: &Value) -> Option<[f64; 4]> {
+    let ty = fs(st, "type");
+    match ty.as_str() {
+        "rect" | "ellipse" | "card" | "blur" => f4(st, "rect"),
+        "text" => {
+            let p = f2(st, "pos")?;
+            let size = fnum(st, "size", 0.03);
+            let n = fs(st, "text").chars().count().max(1) as f64;
+            // grob geschätzt: Bildschirme sind breiter als hoch (16:9)
+            Some([p.0, p.1, size * 0.62 * n * 9.0 / 16.0, size * 1.3])
+        }
+        "marker" | "icon" | "pointer" => {
+            let p = f2(st, "pos")?;
+            let r = fnum(st, "size", 0.05) / 2.0;
+            Some([p.0 - r * 9.0 / 16.0, p.1 - r, r * 2.0 * 9.0 / 16.0, r * 2.0])
+        }
+        "arrow" | "line" => {
+            let (a, b) = (f2(st, "from")?, f2(st, "to")?);
+            Some([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()])
+        }
+        "pen" => {
+            let pts = st.get("points")?.as_array()?;
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for p in pts { let (x, y) = (p.get(0)?.as_f64()?, p.get(1)?.as_f64()?); x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); }
+            if x0 > x1 { return None; }
+            Some([x0, y0, x1 - x0, y1 - y0])
+        }
+        _ => None,
+    }
+}
+
+/// Objekt verschieben; liefert die geänderten Felder für die Zeichenebene
+fn shift_obj(st: &mut Value, dx: f64, dy: f64) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(m) = st.as_object_mut() else { return out };
+    for k in ["rect", "pos", "from", "to"] {
+        if let Some(a) = m.get_mut(k).and_then(|v| v.as_array_mut()) {
+            if a.len() >= 2 {
+                let (x, y) = (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0));
+                a[0] = json!(r5(x + dx));
+                a[1] = json!(r5(y + dy));
+                out.insert(k.into(), Value::Array(a.clone()));
+            }
+        }
+    }
+    if let Some(a) = m.get_mut("points").and_then(|v| v.as_array_mut()) {
+        for p in a.iter_mut() {
+            if let Some(q) = p.as_array_mut() {
+                if q.len() >= 2 { let (x, y) = (q[0].as_f64().unwrap_or(0.0), q[1].as_f64().unwrap_or(0.0)); q[0] = json!(r5(x + dx)); q[1] = json!(r5(y + dy)); }
+            }
+        }
+        out.insert("points".into(), Value::Array(a.clone()));
+    }
+    out
+}
+
+/// Punkt auf dem Rand einer Form, auf dem Weg von `from` zur Mitte
+fn border_point(st: &Value, from: (f64, f64)) -> Option<(f64, f64)> {
+    let r = obj_bbox(st)?;
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (dx, dy) = (from.0 - cx, from.1 - cy);
+    if dx.abs() < 1e-6 && dy.abs() < 1e-6 { return None; }
+    let (rx, ry) = (r[2] / 2.0, r[3] / 2.0);
+    let t = if fs(st, "type") == "ellipse" {
+        1.0 / ((dx / rx.max(1e-6)).powi(2) + (dy / ry.max(1e-6)).powi(2)).sqrt()
+    } else {
+        (rx / dx.abs().max(1e-9)).min(ry / dy.abs().max(1e-9))
+    };
+    // ein kleines Stück vor dem Rand, damit die Spitze den Rand berührt
+    let t = (t * 1.02).min(1.0);
+    Some((cx + dx * t, cy + dy * t))
+}
 
 thread_local! {
     static ICONS: RefCell<std::collections::HashMap<String, cairo::ImageSurface>> = RefCell::new(Default::default());
@@ -404,6 +492,8 @@ struct Board {
     show_clicks: Cell<bool>,
     /// offenes Texteingabefeld (höchstens eins)
     text_win: RefCell<Option<gtk::Window>>,
+    /// beim Verschieben: Objekte mit ihrem Zustand vor dem Ziehen
+    moving: RefCell<Vec<(String, Value)>>,
 }
 
 fn emit(v: &Value) {
@@ -422,6 +512,20 @@ impl Board {
     fn monitor(&self) -> String { self.opts.borrow().monitor.clone() }
 
     fn add(self: &Rc<Self>, mut st: Map<String, Value>) -> String {
+        // Text, Nummer oder Symbol in einem Kreis oder Rahmen gehören zu dessen Modul
+        let ty = st.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string();
+        if matches!(ty.as_str(), "text" | "marker" | "icon") && !st.contains_key("group") {
+            if let Some(p) = f2(&Value::Object(st.clone()), "pos") {
+                let host = self.objects.borrow().iter().rev()
+                    .filter(|o| matches!(fs(&o.1, "type").as_str(), "rect" | "ellipse"))
+                    .find(|o| f4(&o.1, "rect").map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false))
+                    .map(|o| (o.0.clone(), fs(&o.1, "group")));
+                if let Some((hid, g)) = host {
+                    let g = if g.is_empty() { let g = format!("m{hid}"); self.set_group(&hid, &g); g } else { g };
+                    st.insert("group".into(), json!(g));
+                }
+            }
+        }
         let id = self.new_id();
         st.insert("id".into(), json!(id));
         if !self.monitor().is_empty() { st.insert("monitor".into(), json!(self.monitor())); }
@@ -441,6 +545,111 @@ impl Board {
         }
         id
     }
+    /// Modul beim Ziehen verschieben (mit Magnet); `done` meldet das Ergebnis und
+    /// verbindet beim Andocken die Module
+    fn move_to(&self, dx: f64, dy: f64, done: bool) -> Option<()> {
+        let orig = self.moving.borrow().clone();
+        if orig.is_empty() { return None; }
+        let ids: Vec<String> = orig.iter().map(|o| o.0.clone()).collect();
+        // Umriss des ganzen Moduls (ohne Pfeile und Freihand, die rasten nicht)
+        let mut bb: Option<[f64; 4]> = None;
+        for (_, st) in &orig {
+            if matches!(fs(st, "type").as_str(), "arrow" | "line" | "pen") { continue; }
+            let Some(r) = obj_bbox(st) else { continue };
+            bb = Some(match bb { None => r, Some(q) => { let (x0, y0) = (q[0].min(r[0]), q[1].min(r[1])); let (x1, y1) = ((q[0] + q[2]).max(r[0] + r[2]), (q[1] + q[3]).max(r[1] + r[3])); [x0, y0, x1 - x0, y1 - y0] } });
+        }
+        let (ax, ay, target) = match bb {
+            Some(q) => self.snap(&ids, [q[0] + dx, q[1] + dy, q[2], q[3]]),
+            None => (0.0, 0.0, None),
+        };
+        let (tx, ty) = (dx + ax, dy + ay);
+        let mut changes = Vec::new();
+        {
+            let mut objs = self.objects.borrow_mut();
+            for (id, st) in &orig {
+                let mut v = st.clone();
+                let f = shift_obj(&mut v, tx, ty);
+                if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { o.1 = v; }
+                changes.push((id.clone(), f));
+            }
+        }
+        if !done { self.area.queue_draw(); return Some(()); }
+        for (id, f) in changes { if !f.is_empty() { self.update(&id, f); } }
+        self.moving.borrow_mut().clear();
+        // angedockt: beide Module werden eins
+        if let Some(t) = target {
+            let tg = self.objects.borrow().iter().find(|o| o.0 == t).map(|o| fs(&o.1, "group")).unwrap_or_default();
+            let tg = if tg.is_empty() { let g = format!("m{t}"); self.set_group(&t, &g); g } else { tg };
+            let old: Vec<String> = ids.iter().map(|i| self.objects.borrow().iter().find(|o| &o.0 == i).map(|o| fs(&o.1, "group")).unwrap_or_default()).filter(|g| !g.is_empty() && *g != tg).collect();
+            let all: Vec<String> = self.objects.borrow().iter().filter(|o| ids.contains(&o.0) || old.contains(&fs(&o.1, "group"))).map(|o| o.0.clone()).collect();
+            for i in all { self.set_group(&i, &tg); }
+        }
+        self.area.queue_draw();
+        Some(())
+    }
+
+    /// Objekt verschieben und der Zeichenebene melden
+    fn shift_and_emit(&self, id: &str, dx: f64, dy: f64) {
+        let fields = {
+            let mut objs = self.objects.borrow_mut();
+            let Some(o) = objs.iter_mut().find(|o| o.0 == id) else { return };
+            shift_obj(&mut o.1, dx, dy)
+        };
+        if !fields.is_empty() { self.update(id, fields); }
+    }
+    /// Modul (Gruppe) eines Objekts setzen; leer = abdocken
+    fn set_group(&self, id: &str, group: &str) {
+        let mut m = Map::new();
+        m.insert("group".into(), json!(group));
+        self.update(id, m);
+    }
+    /// oberstes Objekt unter dem Punkt (für Verschieben)
+    fn hit(&self, p: (f64, f64)) -> Option<String> {
+        let objs = self.objects.borrow();
+        objs.iter().rev().find(|(_, st)| {
+            let Some(r) = obj_bbox(st) else { return false };
+            let m = 0.008;
+            p.0 >= r[0] - m && p.0 <= r[0] + r[2] + m && p.1 >= r[1] - m && p.1 <= r[1] + r[3] + m
+        }).map(|o| o.0.clone())
+    }
+    /// alle Objekte desselben Moduls
+    fn module_of(&self, id: &str) -> Vec<String> {
+        let objs = self.objects.borrow();
+        let g = objs.iter().find(|o| o.0 == id).map(|o| fs(&o.1, "group")).unwrap_or_default();
+        if g.is_empty() { return vec![id.to_string()]; }
+        objs.iter().filter(|o| fs(&o.1, "group") == g).map(|o| o.0.clone()).collect()
+    }
+    /// Magnet: Verschiebung, damit die Kanten des Moduls an Kanten anderer Objekte
+    /// einrasten; liefert die Korrektur und das Objekt, an dem angedockt wurde
+    fn snap(&self, moving: &[String], bb: [f64; 4]) -> (f64, f64, Option<String>) {
+        let objs = self.objects.borrow();
+        let (mut best_x, mut best_y): ((f64, Option<String>), (f64, Option<String>)) = ((SNAP, None), (SNAP, None));
+        let (mut ax, mut ay) = (0.0, 0.0);
+        for (oid, st) in objs.iter() {
+            if moving.contains(oid) { continue; }
+            if matches!(fs(st, "type").as_str(), "pointer" | "pen" | "arrow" | "line") { continue; }
+            let Some(r) = obj_bbox(st) else { continue };
+            // nur in der Nähe einrasten
+            let near_x = bb[0] < r[0] + r[2] + 0.1 && bb[0] + bb[2] > r[0] - 0.1;
+            let near_y = bb[1] < r[1] + r[3] + 0.1 && bb[1] + bb[3] > r[1] - 0.1;
+            if !(near_x && near_y) { continue; }
+            let gap = DOCK_GAP;
+            // waagerecht: links an links, rechts an rechts, links an rechts, rechts an links
+            for (d, dock) in [(r[0] - bb[0], false), (r[0] + r[2] - (bb[0] + bb[2]), false), (r[0] + r[2] + gap * 9.0 / 16.0 - bb[0], true), (r[0] - gap * 9.0 / 16.0 - (bb[0] + bb[2]), true)] {
+                if d.abs() < best_x.0 { best_x = (d.abs(), if dock { Some(oid.clone()) } else { best_x.1.clone() }); ax = d; }
+            }
+            // senkrecht: oben an oben, unten an unten, oben an unten (andocken), unten an oben
+            for (d, dock) in [(r[1] - bb[1], false), (r[1] + r[3] - (bb[1] + bb[3]), false), (r[1] + r[3] + gap - bb[1], true), (r[1] - gap - (bb[1] + bb[3]), true)] {
+                if d.abs() < best_y.0 { best_y = (d.abs(), if dock { Some(oid.clone()) } else { best_y.1.clone() }); ay = d; }
+            }
+        }
+        if best_x.0 >= SNAP { ax = 0.0; }
+        if best_y.0 >= SNAP { ay = 0.0; }
+        // angedockt ist nur, wer an einer Seite anliegt und in der anderen Richtung überlappt
+        let target = best_y.1.or(best_x.1);
+        (ax, ay, target)
+    }
+
     /// Eimer: Kreis oder Rahmen unter dem Punkt mit der aktuellen Farbe füllen
     /// (nochmal = Füllung weg); `border` setzt stattdessen Umrandung und Stärke
     fn fill_at(&self, p: (f64, f64), border: bool) {
@@ -608,6 +817,10 @@ pub fn run(args: &[String]) -> i32 {
         .wb-grip { color: rgba(245,248,250,0.5); }
         .wb-sep { background: rgba(255,255,255,0.12); min-height: 1px; margin: 4px 6px; }
         popover contents { background: #06151d; color: #f5f8fa; }
+        .wb-panelbox { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 10px; }
+        .wb-panelbox .wb-head { font-weight: 700; color: #f5f8fa; }
+        .wb-panelbox .wb-dim { color: rgba(245,248,250,0.65); }
+        .wb-panelbox .wb-primary { background: #00c853; color: #041318; font-weight: 700; }
         window.wb-panel { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
         .wb-panel .wb-head { font-weight: 700; color: #f5f8fa; }
         .wb-panel .wb-dim { color: rgba(245,248,250,0.65); }
@@ -645,7 +858,8 @@ pub fn run(args: &[String]) -> i32 {
             ls::exclusive(p, -1);
             ls::keyboard(p, ls::KB_NONE);
         } else {
-            ls::keyboard(p, ls::KB_NONE);
+            // Leiste: Tastatur nur nach Klick hinein (für das Kartenfeld)
+            ls::keyboard(p, ls::KB_ON_DEMAND);
         }
     }
 
@@ -711,7 +925,10 @@ pub fn run(args: &[String]) -> i32 {
     side_btn.set_child(Some(&crate::ui::icons::widget("side", 18)));
     side_btn.set_tooltip_text(Some("Leiste auf die andere Seite"));
     col.append(&side_btn);
-    bar.set_child(Some(&col));
+    let bar_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    bar_row.set_valign(gtk::Align::Start);
+    bar_row.append(&col);
+    bar.set_child(Some(&bar_row));
 
     let board = Rc::new(Board {
         opts: RefCell::new(opts.clone()),
@@ -734,6 +951,7 @@ pub fn run(args: &[String]) -> i32 {
         clicks: RefCell::new(Vec::new()),
         show_clicks: Cell::new(true),
         text_win: RefCell::new(None),
+        moving: RefCell::new(Vec::new()),
     });
     for (t, b) in &tool_btns { if *t == Tool::Arrow { b.set_active(true); } }
     let set_width_label = {
@@ -858,133 +1076,106 @@ pub fn run(args: &[String]) -> i32 {
         sym_pop.set_child(Some(&flow));
         sym_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
     }
-    // Projektkarte: Überschrift, Kennzeichnung, Aufgaben zum Abhaken, Abschnitte und Notizen
+    // Projektkarte aus Bausteinen: jeder Baustein (Überschrift, Notiz, To-do-Liste,
+    // Bild …) ist eine eigene Karte. Neue Bausteine docken unter dem aktuellen an und
+    // gehören zum selben Modul (Feld "group"), das sich als Ganzes verschieben lässt.
+    let card_rev = gtk::Revealer::new();
+    card_rev.set_transition_type(gtk::RevealerTransitionType::None);
+    card_rev.set_valign(gtk::Align::Start);
     {
         #[derive(Default)]
-        struct CardEdit { id: Option<String>, title: String, private: bool, lines: Vec<String> }
-        let ce = Rc::new(RefCell::new(CardEdit { title: "Überschrift".into(), ..Default::default() }));
-        let pop = input_window(&bar);
+        struct CardEdit { id: Option<String>, kind: String, private: bool, lines: Vec<String> }
+        let ce = Rc::new(RefCell::new(CardEdit::default()));
         let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        bx.set_margin_top(10); bx.set_margin_bottom(10); bx.set_margin_start(10); bx.set_margin_end(10);
-        bx.set_size_request(300, -1);
-        let head = gtk::Label::new(Some("Projektkarte"));
+        bx.add_css_class("wb-panelbox");
+        bx.set_size_request(320, -1);
+        let head = gtk::Label::new(Some("Projektkarte aus Bausteinen"));
         head.add_css_class("wb-head");
         head.set_halign(gtk::Align::Start);
         bx.append(&head);
-        let e_title = gtk::Entry::new();
-        e_title.set_placeholder_text(Some("Überschrift"));
-        bx.append(&e_title);
-        let cb_priv = gtk::CheckButton::with_label("Privat (nur für den Schnitt, nicht im fertigen Video)");
-        bx.append(&cb_priv);
+        let hint = gtk::Label::new(Some("Baustein wählen, Text eingeben, Enter. Jeder neue Baustein dockt unten an. Mit „Verschieben“ (Hand) lassen sich Bausteine und Module bewegen, sie rasten magnetisch ein."));
+        hint.set_wrap(true);
+        hint.set_xalign(0.0);
+        hint.set_max_width_chars(40);
+        hint.add_css_class("wb-dim");
+        bx.append(&hint);
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(4);
+        grid.set_column_spacing(4);
+        let kinds: [(&str, &str, &str); 9] = [
+            ("head", "Überschrift", "Große Überschrift"), ("note", "Notiz", "Freier Text"), ("task", "To-do-Liste", "Aufgaben zum Abhaken"),
+            ("img", "Bild", "Pfad zu einem Bild"), ("vid", "Video", "Pfad zu einem Video"), ("link", "Link", "Adresse, optional „Titel | https://…“"),
+            ("file", "Datei", "Pfad zu einer Datei"), ("col", "Farben", "Farben, z. B. #39ff14 #ff6a00"), ("con", "→ Verbindung", "Überschrift des Bausteins, zu dem eine Linie führt"),
+        ];
+        let mut kind_btns = Vec::new();
+        for (i, (k, label, tip)) in kinds.iter().enumerate() {
+            let b = gtk::Button::with_label(&format!("+ {label}"));
+            b.set_tooltip_text(Some(tip));
+            grid.attach(&b, (i % 3) as i32, (i / 3) as i32, 1, 1);
+            kind_btns.push((k.to_string(), b));
+        }
+        bx.append(&grid);
+        let cur = gtk::Label::new(Some("Noch kein Baustein"));
+        cur.set_xalign(0.0);
+        cur.add_css_class("wb-head");
+        bx.append(&cur);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         bx.append(&list);
         let e_new = gtk::Entry::new();
-        e_new.set_placeholder_text(Some("Neuer Eintrag, Enter = Aufgabe"));
+        e_new.set_placeholder_text(Some("Eintrag, Enter = hinzufügen"));
         bx.append(&e_new);
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let b_task = gtk::Button::with_label("To-do");
-        let b_sec = gtk::Button::with_label("Überschrift");
-        let b_note = gtk::Button::with_label("Notiz");
-        row.append(&b_task); row.append(&b_sec); row.append(&b_note);
-        bx.append(&row);
-        // weitere Bausteine: der Eintrag ist Pfad, Adresse, Farben oder die Überschrift der Zielkarte
-        let row_b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let b_img = gtk::Button::with_label("Bild");
-        let b_vid = gtk::Button::with_label("Video");
-        let b_link = gtk::Button::with_label("Link");
-        let b_file = gtk::Button::with_label("Datei");
-        let b_col = gtk::Button::with_label("Farben");
-        let b_con = gtk::Button::with_label("→ Karte");
-        b_img.set_tooltip_text(Some("Eintrag = Pfad zu einem Bild"));
-        b_vid.set_tooltip_text(Some("Eintrag = Pfad zu einem Video"));
-        b_link.set_tooltip_text(Some("Eintrag = Adresse, optional „Titel | https://…“"));
-        b_file.set_tooltip_text(Some("Eintrag = Pfad zu einer Datei (PDF, Dokument …)"));
-        b_col.set_tooltip_text(Some("Eintrag = Farben, z. B. #00c853 #041318"));
-        b_con.set_tooltip_text(Some("Eintrag = Überschrift der Karte, zu der eine Linie gezogen wird"));
-        for b in [&b_img, &b_vid, &b_link, &b_file, &b_col, &b_con] { row_b.append(b); }
-        bx.append(&row_b);
+        let cb_priv = gtk::CheckButton::with_label("Privat (nur für den Schnitt, nicht im fertigen Video)");
+        bx.append(&cb_priv);
         let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let b_new = gtk::Button::with_label("+ Neue Projektkarte");
-        b_new.add_css_class("wb-primary");
-        let b_hide = gtk::Button::with_label("Ausblenden");
+        let b_new = gtk::Button::with_label("Neues Modul");
+        b_new.set_tooltip_text(Some("Der nächste Baustein beginnt ein eigenes Modul an anderer Stelle"));
+        let b_hide = gtk::Button::with_label("Baustein entfernen");
         let b_close = gtk::Button::with_label("Fertig");
-        b_close.set_tooltip_text(Some("Feld schließen, die Karte bleibt stehen (Esc)"));
+        b_close.add_css_class("wb-primary");
+        b_close.set_tooltip_text(Some("Feld schließen, die Bausteine bleiben stehen (Esc)"));
         row2.append(&b_new); row2.append(&b_hide); row2.append(&b_close);
         bx.append(&row2);
-        pop.set_child(Some(&bx));
-        {
-            // Knopf in der Leiste öffnet und schließt das Kartenfeld neben der Leiste
-            let (pw, bd) = (pop.clone(), Rc::downgrade(&board));
-            card_btn.connect_toggled(move |btn| {
-                let pop = &pw;
-                if btn.is_active() {
-                    if let Some(b) = bd.upgrade() {
-                        let o = b.opts.borrow();
-                        let off = 10 + b.bar.width().max(40) + 8;
-                        if o.right { place_input(pop, None, Some(off), o.top); } else { place_input(pop, Some(off), None, o.top); }
-                    }
-                    pop.present();
-                } else {
-                    pop.set_visible(false);
-                }
-            });
-            let cb = card_btn.clone();
-            b_close.connect_clicked(move |_| cb.set_active(false));
-            let keys = gtk::EventControllerKey::new();
-            let cb = card_btn.clone();
-            keys.connect_key_pressed(move |_, k, _, _| {
-                if k == gdk::Key::Escape { cb.set_active(false); glib::Propagation::Stop } else { glib::Propagation::Proceed }
-            });
-            pop.add_controller(keys);
-            let cb = card_btn.clone();
-            pop.connect_close_request(move |_| { cb.set_active(false); glib::Propagation::Stop });
-        }
+        card_rev.set_child(Some(&bx));
 
-        // Text der Karte im Kartenformat und an die Zeichenebene geben
+        // Baustein als Kartentext an die Zeichenebene geben; ändert sich die Höhe,
+        // rutschen die darunter angedockten Bausteine des Moduls mit
         let publish: Rc<dyn Fn()> = {
             let (bd, ce) = (Rc::downgrade(&board), ce.clone());
             Rc::new(move || {
                 let Some(b) = bd.upgrade() else { return };
-                let mut c = ce.borrow_mut();
+                let c = ce.borrow();
+                let Some(id) = c.id.clone() else { return };
                 let mut text = String::new();
                 if c.private { text.push_str("@Privat\n"); }
-                if !c.title.trim().is_empty() { text.push_str(&format!("# {}\n", c.title.trim())); }
                 for l in &c.lines { text.push_str(l); text.push('\n'); }
-                let (sw, sh) = b.size();
-                let (wf, size) = (0.24, 0.02);
-                let hpx = crate::annot::card_height(&text, wf * sw, size * sh);
-                // gegenüber der Leiste, damit das Kartenfeld die Karte nicht verdeckt
-                let x = if b.opts.borrow().right { 0.05 } else { 1.0 - wf - 0.05 };
-                let n_cards = b.objects.borrow().iter().filter(|o| fs(&o.1, "type") == "card").count();
-                let y0 = 0.1 + 0.04 * (n_cards % 8) as f64;
-                let r5 = |v: f64| (v * 100000.0).round() / 100000.0;
-                match c.id.clone() {
-                    Some(id) => {
-                        let mut m = Map::new();
-                        m.insert("text".into(), json!(text));
-                        let old = b.objects.borrow().iter().find(|o| o.0 == id).and_then(|o| f4(&o.1, "rect"));
-                        if let Some(r) = old { m.insert("rect".into(), json!([r[0], r[1], r[2], r5(hpx / sh)])); }
-                        b.update(&id, m);
-                    }
-                    None => {
-                        let mut m = Map::new();
-                        m.insert("type".into(), json!("card"));
-                        m.insert("rect".into(), json!([r5(x), r5(y0), wf, r5(hpx / sh)]));
-                        m.insert("text".into(), json!(text));
-                        m.insert("size".into(), json!(size));
-                        m.insert("color".into(), json!("#00c853"));
-                        c.id = Some(b.add(m));
-                    }
+                if c.lines.is_empty() { text.push_str(&format!("## {}\n", kind_name(&c.kind))); }
+                drop(c);
+                let (_, sh) = b.size();
+                let Some((r, size, group)) = b.objects.borrow().iter().find(|o| o.0 == id).and_then(|o| f4(&o.1, "rect").map(|r| (r, fnum(&o.1, "size", 0.02), fs(&o.1, "group")))) else { return };
+                let hpx = crate::annot::card_height_plain(&text, r[2] * b.size().0, size * sh);
+                let nh = r5(hpx / sh);
+                let dh = nh - r[3];
+                let mut m = Map::new();
+                m.insert("text".into(), json!(text));
+                m.insert("rect".into(), json!([r[0], r[1], r[2], nh]));
+                b.update(&id, m);
+                if dh.abs() > 1e-5 && !group.is_empty() {
+                    let below: Vec<String> = b.objects.borrow().iter()
+                        .filter(|o| o.0 != id && fs(&o.1, "group") == group)
+                        .filter(|o| obj_bbox(&o.1).map(|q| q[1] >= r[1] + r[3] - 0.003).unwrap_or(false))
+                        .map(|o| o.0.clone()).collect();
+                    for oid in below { b.shift_and_emit(&oid, 0.0, dh); }
                 }
             })
         };
-        // Liste der Einträge neu aufbauen
+        // Einträge des aktuellen Bausteins anzeigen
         let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
         {
-            let (list, ce, publish, rb) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone());
+            let (list, ce, publish, rb, cur) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone(), cur.clone());
             let f: Rc<dyn Fn()> = Rc::new(move || {
                 while let Some(ch) = list.first_child() { list.remove(&ch); }
-                let lines = ce.borrow().lines.clone();
+                let (kind, lines, has) = { let c = ce.borrow(); (c.kind.clone(), c.lines.clone(), c.id.is_some()) };
+                cur.set_text(&if has { format!("Aktueller Baustein: {}", kind_name(&kind)) } else { "Noch kein Baustein: oben einen wählen".to_string() });
                 for (i, l) in lines.iter().enumerate() {
                     let r = gtk::Box::new(gtk::Orientation::Horizontal, 4);
                     let task = l.strip_prefix("[x] ").map(|t| (true, t)).or_else(|| l.strip_prefix("[ ] ").map(|t| (false, t)));
@@ -1002,11 +1193,11 @@ pub fn run(args: &[String]) -> i32 {
                             r.append(&cb);
                         }
                         None => {
-                            let lab = gtk::Label::new(Some(l.trim_start_matches("## ")));
+                            let lab = gtk::Label::new(Some(l.trim_start_matches("# ").trim_start_matches("## ")));
                             lab.set_xalign(0.0);
                             lab.set_hexpand(true);
                             lab.set_wrap(true);
-                            if l.starts_with("## ") { lab.add_css_class("wb-head"); } else { lab.add_css_class("wb-dim"); }
+                            lab.add_css_class("wb-dim");
                             r.append(&lab);
                         }
                     }
@@ -1026,65 +1217,115 @@ pub fn run(args: &[String]) -> i32 {
             });
             *rebuild.borrow_mut() = Some(f);
         }
-        let add_line = {
-            let (ce, publish, rebuild, e_new) = (ce.clone(), publish.clone(), rebuild.clone(), e_new.clone());
+        // neuer Baustein: unter dem aktuellen andocken oder ein neues Modul beginnen
+        let dock_next = Rc::new(Cell::new(true));
+        let new_block = {
+            let (bd, ce, rebuild, e_new, dock_next, cb_priv) = (Rc::downgrade(&board), ce.clone(), rebuild.clone(), e_new.clone(), dock_next.clone(), cb_priv.clone());
             Rc::new(move |kind: &str| {
+                let Some(b) = bd.upgrade() else { return };
+                let prev = ce.borrow().id.clone();
+                let prev_geo = prev.as_ref().and_then(|p| b.objects.borrow().iter().find(|o| &o.0 == p).and_then(|o| f4(&o.1, "rect").map(|r| (r, fs(&o.1, "group")))));
+                let (wf, size) = (0.22, 0.02);
+                let (_, sh) = b.size();
+                let text = format!("## {}\n", kind_name(kind));
+                let hpx = crate::annot::card_height_plain(&text, wf * b.size().0, size * sh);
+                let mut m = Map::new();
+                m.insert("type".into(), json!("card"));
+                m.insert("text".into(), json!(text));
+                m.insert("size".into(), json!(size));
+                m.insert("color".into(), json!(kind_color(kind)));
+                let group = match prev_geo {
+                    Some((r, g)) if dock_next.get() => {
+                        m.insert("rect".into(), json!([r[0], r5(r[1] + r[3] + DOCK_GAP), r[2], r5(hpx / sh)]));
+                        if g.is_empty() { let g = format!("m{}", prev.clone().unwrap_or_default()); if let Some(p) = &prev { b.set_group(p, &g); } g } else { g }
+                    }
+                    _ => {
+                        // gegenüber der Leiste, damit das Kartenfeld nichts verdeckt; Module nebeneinander
+                        let n = b.objects.borrow().iter().filter(|o| fs(&o.1, "type") == "card").map(|o| fs(&o.1, "group")).collect::<std::collections::HashSet<_>>().len();
+                        let x = if b.opts.borrow().right { 0.04 + 0.24 * (n % 3) as f64 } else { 1.0 - wf - 0.04 - 0.24 * (n % 3) as f64 };
+                        m.insert("rect".into(), json!([r5(x), 0.08, wf, r5(hpx / sh)]));
+                        String::new()
+                    }
+                };
+                dock_next.set(true);
+                let id = b.add(m);
+                let group = if group.is_empty() { format!("m{id}") } else { group };
+                b.set_group(&id, &group);
+                *ce.borrow_mut() = CardEdit { id: Some(id), kind: kind.to_string(), private: cb_priv.is_active(), lines: Vec::new() };
+                if let Some(f) = rebuild.borrow().clone() { f(); }
+                e_new.grab_focus();
+            })
+        };
+        for (k, btn) in &kind_btns {
+            let (nb, k) = (new_block.clone(), k.clone());
+            btn.connect_clicked(move |_| nb(&k));
+        }
+        let add_line = {
+            let (ce, publish, rebuild, e_new, nb) = (ce.clone(), publish.clone(), rebuild.clone(), e_new.clone(), new_block.clone());
+            Rc::new(move || {
                 let t = e_new.text().trim().to_string();
                 if t.is_empty() { return; }
-                ce.borrow_mut().lines.push(match kind {
-                    "sec" => format!("## {t}"), "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
-                    "link" => format!("Link: {t}"), "file" => format!("Datei: {t}"), "col" => format!("Farben: {t}"), "con" => format!("-> {t}"),
-                    _ => format!("[ ] {t}"),
-                });
+                // ohne Baustein: eine Notiz anlegen
+                if ce.borrow().id.is_none() { nb("note"); }
+                {
+                    let mut c = ce.borrow_mut();
+                    let line = match c.kind.as_str() {
+                        "head" => format!("# {t}"), "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
+                        "link" => format!("Link: {t}"), "file" => format!("Datei: {t}"), "col" => format!("Farben: {t}"), "con" => format!("-> {t}"),
+                        _ => format!("[ ] {t}"),
+                    };
+                    // eine Überschrift hat nur eine Zeile
+                    if c.kind == "head" { c.lines.clear(); }
+                    c.lines.push(line);
+                }
                 e_new.set_text("");
                 publish();
                 if let Some(f) = rebuild.borrow().clone() { f(); }
             })
         };
-        { let a = add_line.clone(); e_new.connect_activate(move |_| a("task")); }
-        { let a = add_line.clone(); b_task.connect_clicked(move |_| a("task")); }
-        { let a = add_line.clone(); b_sec.connect_clicked(move |_| a("sec")); }
-        { let a = add_line.clone(); b_note.connect_clicked(move |_| a("note")); }
-        for (b, k) in [(&b_img, "img"), (&b_vid, "vid"), (&b_link, "link"), (&b_file, "file"), (&b_col, "col"), (&b_con, "con")] {
-            let a = add_line.clone();
-            b.connect_clicked(move |_| a(k));
-        }
-        { let (ce, publish) = (ce.clone(), publish.clone()); e_title.connect_activate(move |e| { ce.borrow_mut().title = e.text().to_string(); publish(); }); }
+        { let a = add_line.clone(); e_new.connect_activate(move |_| a()); }
         { let (ce, publish) = (ce.clone(), publish.clone()); cb_priv.connect_toggled(move |cb| { ce.borrow_mut().private = cb.is_active(); publish(); }); }
         {
-            // neue Karte: die bisherige bleibt stehen
-            let (ce, rebuild, e_title, cb_priv) = (ce.clone(), rebuild.clone(), e_title.clone(), cb_priv.clone());
+            let (ce, rebuild, dn) = (ce.clone(), rebuild.clone(), dock_next.clone());
             b_new.connect_clicked(move |_| {
-                *ce.borrow_mut() = CardEdit { title: "Überschrift".into(), ..Default::default() };
-                e_title.set_text("");
-                cb_priv.set_active(false);
+                ce.borrow_mut().id = None;
+                dn.set(false);
                 if let Some(f) = rebuild.borrow().clone() { f(); }
-                e_title.grab_focus();
             });
         }
         {
-            let (ce, bd) = (ce.clone(), Rc::downgrade(&board));
-            b_hide.connect_clicked(move |_| { let id = ce.borrow_mut().id.take(); if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); } });
+            let (ce, bd, rebuild) = (ce.clone(), Rc::downgrade(&board), rebuild.clone());
+            b_hide.connect_clicked(move |_| {
+                let id = ce.borrow_mut().id.take();
+                if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); }
+                ce.borrow_mut().lines.clear();
+                if let Some(f) = rebuild.borrow().clone() { f(); }
+            });
         }
         {
-            // beim Öffnen: Tastatur für die Eingabefelder, Karte erscheint sofort
-            let (bd, ce2, publish2, e_title2) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
-            let _ = &bd;
-            pop.connect_show(move |_| {
-                let (ce, publish, e_title) = (&ce2, &publish2, &e_title2);
-                let t = e_title.text().to_string();
-                if !t.trim().is_empty() { ce.borrow_mut().title = t; }
-                if ce.borrow().id.is_none() { publish(); }
+            // Knopf in der Leiste öffnet das Feld direkt neben den Werkzeugen (gleiches
+            // Fenster wie die Leiste, damit Klicks und Tastatur sicher ankommen)
+            let (rev, bd, rebuild, e_new) = (card_rev.clone(), Rc::downgrade(&board), rebuild.clone(), e_new.clone());
+            card_btn.connect_toggled(move |btn| {
+                rev.set_reveal_child(btn.is_active());
+                if btn.is_active() {
+                    // die Zeichenfläche lässt Klicks durch, solange das Feld offen ist
+                    if let Some(b) = bd.upgrade() { b.set_drawing(false); }
+                    if let Some(f) = rebuild.borrow().clone() { f(); }
+                    e_new.grab_focus();
+                }
             });
-            let (bd, ce, publish, e_title) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
-            let _ = &bd;
-            pop.connect_hide(move |_| {
-                // Überschrift auch ohne Enter übernehmen
-                let t = e_title.text().to_string();
-                if !t.trim().is_empty() && t != ce.borrow().title { ce.borrow_mut().title = t; publish(); }
+            let cb = card_btn.clone();
+            b_close.connect_clicked(move |_| cb.set_active(false));
+            let keys = gtk::EventControllerKey::new();
+            let cb = card_btn.clone();
+            keys.connect_key_pressed(move |_, k, _, _| {
+                if k == gdk::Key::Escape && cb.is_active() { cb.set_active(false); glib::Propagation::Stop } else { glib::Propagation::Proceed }
             });
+            bx.add_controller(keys);
         }
     }
+    if opts.right { bar_row.prepend(&card_rev); } else { bar_row.append(&card_rev); }
     // Textmarker-Farben: Klick auf das Textmarker-Werkzeug öffnet die Auswahl
     let mk_pop = gtk::Popover::new();
     {
@@ -1116,6 +1357,9 @@ pub fn run(args: &[String]) -> i32 {
             if t == Tool::Symbol { if sp.parent().is_some() { sp.unparent(); } sp.set_parent(b); sp.popup(); }
             if t == Tool::Marker { if mp.parent().is_some() { mp.unparent(); } mp.set_parent(b); mp.popup(); }
         });
+        // erneuter Klick auf das aktive Werkzeug schaltet das Zeichnen wieder ein
+        let bd = Rc::downgrade(&board);
+        b.connect_clicked(move |btn| { if btn.is_active() { if let Some(bd) = bd.upgrade() { if !bd.drawing.get() { bd.set_drawing(true); } } } });
     }
     {
         let bd = Rc::downgrade(&board);
@@ -1128,6 +1372,7 @@ pub fn run(args: &[String]) -> i32 {
         let sp = sym_pop.clone();
         let mp = mk_pop.clone();
         let cb2 = color_btn.clone();
+        let (row_s, rev_s, col_s) = (bar_row.clone(), card_rev.clone(), col.clone());
         side_btn.connect_clicked(move |_| {
             if let Some(b) = bd.upgrade() {
                 let r = !b.opts.borrow().right;
@@ -1136,6 +1381,7 @@ pub fn run(args: &[String]) -> i32 {
                 mp.set_position(if r { gtk::PositionType::Left } else { gtk::PositionType::Right });
                 let dir = if r { gtk::ArrowType::Left } else { gtk::ArrowType::Right };
                 cb2.set_direction(dir);
+                if r { row_s.reorder_child_after(&col_s, Some(&rev_s)); } else { row_s.reorder_child_after(&rev_s, Some(&col_s)); }
                 b.width_btn.set_direction(dir);
                 b.place_bar();
                 emit(&json!({"op": "einstellung", "seite": if r { "rechts" } else { "links" }}));
@@ -1188,7 +1434,10 @@ pub fn run(args: &[String]) -> i32 {
                     }
                 }
             }
-            for (_, st) in b.objects.borrow().iter() { draw_object(cr, st, w, h); }
+            // gefüllte Kreise und Rahmen sind Hintergrund: zuerst, dann der Rest
+            let filled = |st: &Value| matches!(fs(st, "type").as_str(), "rect" | "ellipse") && col_of(&fs(st, "fill")).3 > 0.0;
+            for (_, st) in b.objects.borrow().iter().filter(|o| filled(&o.1)) { draw_object(cr, st, w, h); }
+            for (_, st) in b.objects.borrow().iter().filter(|o| !filled(&o.1)) { draw_object(cr, st, w, h); }
             if let Some(p) = b.preview.borrow().as_ref() { draw_object(cr, p, w, h); }
             // Klick-Ringe: wachsen und verblassen in 0,7 s
             {
@@ -1234,6 +1483,15 @@ pub fn run(args: &[String]) -> i32 {
                 Tool::Fill => {
                     // oberste Form unter dem Klick füllen oder (Umschalt) umranden
                     b.fill_at(p, shift);
+                }
+                Tool::Move => {
+                    b.moving.borrow_mut().clear();
+                    if let Some(id) = b.hit(p) {
+                        // Umschalt: nur dieses Teil, es wird aus dem Modul gelöst
+                        let ids = if shift { b.set_group(&id, ""); vec![id] } else { b.module_of(&id) };
+                        let objs = b.objects.borrow();
+                        *b.moving.borrow_mut() = ids.iter().filter_map(|i| objs.iter().find(|o| &o.0 == i).cloned()).collect();
+                    }
                 }
                 Tool::Pointer => {
                     let mut m = Map::new();
@@ -1290,12 +1548,9 @@ pub fn run(args: &[String]) -> i32 {
                                 m.insert("type".into(), json!("text"));
                                 m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
                                 m.insert("text".into(), json!(t));
-                                // Notizzettel in Handschrift; weiße Schrift wäre auf Gelb unlesbar
-                                let c = b.color();
+                                // freier Text ohne Hintergrund, dunkler Rand macht ihn lesbar
                                 m.insert("size".into(), json!(0.04));
-                                m.insert("font".into(), json!("hand"));
-                                m.insert("color".into(), json!(if c.eq_ignore_ascii_case("#ffffff") { "#d6223b".to_string() } else { c }));
-                                m.insert("fill".into(), json!("#fff3b0"));
+                                m.insert("color".into(), json!(b.color()));
                                 b.add(m);
                             }
                         }
@@ -1321,6 +1576,10 @@ pub fn run(args: &[String]) -> i32 {
             let s = ds.get();
             let p = (s.0 + dx / w, s.1 + dy / h);
             let t = b.tool.get();
+            if t == Tool::Move {
+                let _ = b.move_to(dx / w, dy / h, false);
+                return;
+            }
             if t == Tool::Pointer {
                 if let Some(id) = pid.borrow().clone() {
                     if now_ms() - b.last_pointer.get() >= 40 {
@@ -1350,6 +1609,10 @@ pub fn run(args: &[String]) -> i32 {
             let p = (s.0 + dx / w, s.1 + dy / h);
             let t = b.tool.get();
             *b.preview.borrow_mut() = None;
+            if t == Tool::Move {
+                let _ = b.move_to(dx / w, dy / h, true);
+                return;
+            }
             if t == Tool::Pointer {
                 if let Some(id) = pid.borrow_mut().take() {
                     let bd = Rc::downgrade(&b);
@@ -1358,7 +1621,23 @@ pub fn run(args: &[String]) -> i32 {
                 return;
             }
             dp.borrow_mut().push(p);
-            if let Some(m) = b.shape_from_drag(t, s, p, &dp.borrow()) { b.add(m); }
+            if let Some(mut m) = b.shape_from_drag(t, s, p, &dp.borrow()) {
+                // Pfeilspitze rastet am Rand der Form ein, auf die sie zeigt, und
+                // gehört dann zu deren Modul
+                if t == Tool::Arrow {
+                    let target = b.objects.borrow().iter().rev()
+                        .filter(|o| matches!(fs(&o.1, "type").as_str(), "rect" | "ellipse" | "card" | "text" | "marker" | "icon"))
+                        .find(|o| obj_bbox(&o.1).map(|r| p.0 >= r[0] - 0.01 && p.0 <= r[0] + r[2] + 0.01 && p.1 >= r[1] - 0.015 && p.1 <= r[1] + r[3] + 0.015).unwrap_or(false))
+                        .map(|o| (o.0.clone(), o.1.clone()));
+                    if let Some((tid, st)) = target {
+                        if let Some(bp) = border_point(&st, s) { m.insert("to".into(), json!([r5(bp.0), r5(bp.1)])); }
+                        let g = fs(&st, "group");
+                        let g = if g.is_empty() { let g = format!("m{tid}"); b.set_group(&tid, &g); g } else { g };
+                        m.insert("group".into(), json!(g));
+                    }
+                }
+                b.add(m);
+            }
             b.area.queue_draw();
         });
         area.add_controller(drag);

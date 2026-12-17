@@ -583,6 +583,13 @@ pub fn card_height(text: &str, w: f64, base: f64) -> f64 {
     draw_card(&cr, text, 0.0, 0.0, w, base, "00:00", (0.0, 0.0, 0.0), false)
 }
 
+/// Höhe einer Karte ohne Zeitangabe (Zeichenebene bei der Aufnahme)
+pub fn card_height_plain(text: &str, w: f64, base: f64) -> f64 {
+    let Ok(surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4) else { return base * 6.0 };
+    let Ok(cr) = cairo::Context::new(&surf) else { return base * 6.0 };
+    draw_card(&cr, text, 0.0, 0.0, w, base, "", (0.0, 0.0, 0.0), false)
+}
+
 /// Zeitangabe mm:ss für die Karte
 pub fn card_time(t: f64) -> String { let s = t.max(0.0).round() as u64; format!("{:02}:{:02}", s / 60, s % 60) }
 

@@ -43,6 +43,15 @@ Ab 0.12.0 zeigt das Zeitlineal Marken: gelb für Kapitel, rot für Hinweise zum 
 
 Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel in Handschrift, gebogener Pfeil, handgezeichneter Kreis, Schrittnummer, Hinweis-Banner und eine **Lupe** (Stelle in der Vorschau anklicken, der Ausschnitt erscheint vergrößert im Kreis mit Ring und Linie). Pfeile haben einen Regler „Bogen“, Pfeile und Formen den Schalter „Wie von Hand gezeichnet“. Auf der Zeichenebene bei der Aufnahme sind Pfeile leicht gebogen, Ellipsen handgezeichnet und Text wird zum Notizzettel. Zeiger aus WS Remote mit `author` bekommen ein Namensschild. Die Handschrift Caveat (SIL Open Font License, `paket/schriften/`) liegt im Programm.
 
+### Zeichenebene ab 0.15.1
+
+- Text und Projektkarte haben eigene Eingabefelder, die die Tastatur bekommen (Esc schließt).
+- Strichstärke: Klick öffnet eine Auswahl mit fünf Stärken.
+- 16 Farben, darunter Neongrün, Neonorange, Neongelb, Neonblau und Neonpink.
+- Eimer (Taste E): Kreis oder Rahmen anklicken füllt ihn halb durchsichtig mit der aktuellen Farbe, nochmal anklicken nimmt die Füllung weg. Umschalt+Klick setzt die Umrandung auf aktuelle Farbe und Stärke.
+- Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
+- Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
+
 ## Projektkarten (Bausteine)
 
 Ab 0.14.0 gibt es Projektkarten mit Überschrift, Kennzeichnung (z. B. „Privat“), Notizen, Abschnitten und Aufgaben zum Abhaken. Bei der Aufnahme öffnet der Karten-Knopf in der Werkzeugleiste ein Feld zum Anlegen und Abhaken; im Editor steht die Karte unter Anmerkungen → Schulung, ihr Inhalt wird im Textfeld bearbeitet:

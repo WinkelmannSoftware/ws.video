@@ -195,6 +195,17 @@ pub fn draw(cr: &cairo::Context, name: &str, s: f64, col: (f64, f64, f64, f64)) 
         "transition" => { super::rounded_rect(cr, 3.0, 5.0, 14.0, 10.0, 1.5); let _ = cr.stroke(); line(&[(3.5, 14.5), (16.5, 5.5), (16.5, 14.5)]); cr.close_path(); let _ = cr.fill(); }
         "motion" => { line(&[(3.0, 10.0), (13.0, 10.0)]); line(&[(9.5, 6.5), (13.0, 10.0), (9.5, 13.5)]); let _ = cr.stroke(); cr.arc(16.0, 10.0, 1.6, 0.0, 2.0 * PI); let _ = cr.fill(); }
         "wand" => { line(&[(4.0, 16.0), (12.5, 7.5)]); let _ = cr.stroke(); line(&[(14.5, 2.5), (14.5, 6.5)]); line(&[(12.5, 4.5), (16.5, 4.5)]); line(&[(16.5, 9.5), (16.5, 12.5)]); line(&[(15.0, 11.0), (18.0, 11.0)]); line(&[(8.0, 3.0), (8.0, 5.5)]); line(&[(6.8, 4.2), (9.2, 4.2)]); let _ = cr.stroke(); }
+        "bucket" => {
+            // Farbeimer: schräger Eimer mit Tropfen
+            line(&[(4.0, 9.0), (10.0, 3.0), (16.0, 9.0), (10.0, 15.0), (4.0, 9.0)]);
+            let _ = cr.stroke();
+            line(&[(4.0, 9.0), (16.0, 9.0)]);
+            let _ = cr.stroke();
+            cr.move_to(17.0, 12.0);
+            cr.curve_to(15.5, 14.5, 15.5, 16.5, 17.0, 16.5);
+            cr.curve_to(18.5, 16.5, 18.5, 14.5, 17.0, 12.0);
+            let _ = cr.fill();
+        }
         "palette" => {
             cr.arc(10.0, 10.0, 7.0, 0.0, 2.0 * PI);
             let _ = cr.stroke();

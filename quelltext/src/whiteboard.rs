@@ -61,6 +61,45 @@ mod ls {
     pub fn monitor(w: W, m: *mut c_void) { let f: extern "C" fn(W, *mut c_void) = unsafe { std::mem::transmute(sym("gtk_layer_set_monitor")) }; f(w, m) }
 }
 
+/// Eigenes Fenster für Eingaben (Text, Projektkarte) auf derselben Ebene wie
+/// die Zeichenebene. Popover auf einer Ebene ohne Tastatur bekommen unter
+/// Hyprland keine Tastenanschläge; ein eigenes Ebenenfenster mit fester
+/// Tastatur-Zuteilung schon. Bekommt dieselbe Ebenenregel (nicht mitgefilmt).
+fn input_window(parent: &gtk::Window) -> gtk::Window {
+    let w = gtk::Window::new();
+    w.set_decorated(false);
+    w.set_resizable(false);
+    w.add_css_class("wb-panel");
+    if ls::available() {
+        let p = wptr(&w);
+        ls::init(p);
+        ls::namespace(p, NAMESPACE);
+        ls::layer(p, ls::LAYER_OVERLAY);
+        let mon = parent.surface().and_then(|sf| gdk::Display::default().and_then(|d| d.monitor_at_surface(&sf)));
+        if let Some(m) = mon {
+            use glib::translate::ToGlibPtr;
+            let mp: *mut gdk::ffi::GdkMonitor = m.to_glib_none().0;
+            ls::monitor(p, mp as *mut std::ffi::c_void);
+        }
+        ls::keyboard(p, ls::KB_EXCLUSIVE);
+    } else {
+        w.set_transient_for(Some(parent));
+    }
+    w
+}
+
+/// Eingabefenster an eine Stelle setzen (Pixel ab oben links des Monitors)
+fn place_input(w: &gtk::Window, left: Option<i32>, right: Option<i32>, top: i32) {
+    if !ls::available() { return; }
+    let p = wptr(w);
+    ls::anchor(p, ls::EDGE_TOP, true);
+    ls::anchor(p, ls::EDGE_LEFT, left.is_some());
+    ls::anchor(p, ls::EDGE_RIGHT, right.is_some());
+    ls::margin(p, ls::EDGE_TOP, top.max(0));
+    if let Some(l) = left { ls::margin(p, ls::EDGE_LEFT, l.max(0)); }
+    if let Some(r) = right { ls::margin(p, ls::EDGE_RIGHT, r.max(0)); }
+}
+
 fn wptr(w: &gtk::Window) -> *mut std::ffi::c_void {
     use glib::translate::ToGlibPtr;
     let p: *mut gtk::ffi::GtkWindow = w.to_glib_none().0;
@@ -96,11 +135,11 @@ pub fn hide_from_screencast() -> bool {
 // Einstellungen und Werkzeuge
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool { Pointer, Arrow, Rect, Ellipse, Pen, Marker, Number, Symbol, Text }
+pub enum Tool { Pointer, Arrow, Rect, Ellipse, Pen, Marker, Number, Symbol, Text, Fill }
 
 impl Tool {
     /// Werkzeug, Symbol der Leiste, Bezeichnung, Taste
-    pub const ALL: [(Tool, &'static str, &'static str, &'static str); 9] = [
+    pub const ALL: [(Tool, &'static str, &'static str, &'static str); 10] = [
         (Tool::Pointer, "laser", "Zeiger (Laserpunkt, verschwindet von selbst)", "Z"),
         (Tool::Arrow, "arrow", "Pfeil", "P"),
         (Tool::Rect, "rect", "Einrahmen", "R"),
@@ -109,16 +148,23 @@ impl Tool {
         (Tool::Symbol, "symbol", "SOP-Symbol (Warnung, Tipp, Klick …)", "S"),
         (Tool::Text, "text", "Text", "T"),
         (Tool::Pen, "pen", "Freihand", "F"),
-        (Tool::Marker, "highlighter", "Textmarker", "M"),
+        (Tool::Marker, "highlighter", "Textmarker (Gelb, Rot, Grün, Blau, Grau)", "M"),
+        (Tool::Fill, "bucket", "Füllen: Kreis oder Rahmen anklicken (Umschalt+Klick = Umrandung in Farbe und Stärke)", "E"),
     ];
 }
 
-pub const COLORS: [(&str, &str); 8] = [
-    ("#ff3d3d", "Rot"), ("#ff9f1a", "Orange"), ("#ffd23d", "Gelb"), ("#00e676", "Grün"),
-    ("#3db8ff", "Blau"), ("#b388ff", "Violett"), ("#ffffff", "Weiß"), ("#101418", "Schwarz"),
+pub const COLORS: [(&str, &str); 16] = [
+    ("#39ff14", "Neongrün"), ("#ff6a00", "Neonorange"), ("#f2ff00", "Neongelb"), ("#00e5ff", "Neonblau"),
+    ("#ff2bd6", "Neonpink"), ("#00e676", "Grün (WS.Video)"), ("#ff3d3d", "Rot"), ("#ff9f1a", "Orange"),
+    ("#ffd23d", "Gelb"), ("#3db8ff", "Blau"), ("#1e40af", "Dunkelblau"), ("#b388ff", "Violett"),
+    ("#9aa0a6", "Grau"), ("#ffffff", "Weiß"), ("#101418", "Schwarz"), ("#8d5524", "Braun"),
 ];
+/// Farben der Textmarker
+pub const MARKERS: [(&str, &str); 5] = [("#f2ff00", "Gelb"), ("#ff3d3d", "Rot"), ("#39ff14", "Grün"), ("#00b8ff", "Blau"), ("#9aa0a6", "Grau")];
+/// Farbe der Klick-Ringe auf der Zeichenebene
+pub const CLICK_COLOR: &str = "#f2ff00";
 /// Strichstärken (Anteil der Monitorhöhe)
-pub const WIDTHS: [(f64, &str); 3] = [(0.003, "dünn"), (0.005, "mittel"), (0.009, "dick")];
+pub const WIDTHS: [(f64, &str); 5] = [(0.002, "sehr dünn"), (0.003, "dünn"), (0.005, "mittel"), (0.008, "dick"), (0.013, "sehr dick")];
 
 #[derive(Clone, Debug)]
 pub struct Opts {
@@ -146,7 +192,7 @@ impl Opts {
             right: get("seite") == "rechts",
             top: get("oben").parse().unwrap_or(160),
             color: { let c = get("farbe"); if c.is_empty() { COLORS[0].0.to_string() } else { c } },
-            width: get("staerke").parse().unwrap_or(1).min(2),
+            width: get("staerke").parse().unwrap_or(2).min(WIDTHS.len() - 1),
             fade: get("ausblenden").parse().unwrap_or(0.0),
             draw: get("zeichnen") == "1",
         }
@@ -350,8 +396,14 @@ struct Board {
     draw_btn: gtk::ToggleButton,
     tool_btns: RefCell<Vec<(Tool, gtk::ToggleButton)>>,
     color_area: gtk::DrawingArea,
-    width_btn: gtk::Button,
+    width_btn: gtk::MenuButton,
     last_pointer: Cell<i64>,
+    marker_color: RefCell<String>,
+    /// Klicks für die Ringe: x, y (0..1), Zeitpunkt in ms
+    clicks: RefCell<Vec<(f64, f64, i64)>>,
+    show_clicks: Cell<bool>,
+    /// offenes Texteingabefeld (höchstens eins)
+    text_win: RefCell<Option<gtk::Window>>,
 }
 
 fn emit(v: &Value) {
@@ -365,7 +417,7 @@ fn now_ms() -> i64 { glib::monotonic_time() / 1000 }
 impl Board {
     fn size(&self) -> (f64, f64) { (self.area.width().max(1) as f64, self.area.height().max(1) as f64) }
     fn new_id(&self) -> String { let n = self.next.get(); self.next.set(n + 1); format!("w{n}") }
-    fn width(&self) -> f64 { WIDTHS[self.opts.borrow().width.min(2)].0 }
+    fn width(&self) -> f64 { WIDTHS[self.opts.borrow().width.min(WIDTHS.len() - 1)].0 }
     fn color(&self) -> String { self.opts.borrow().color.clone() }
     fn monitor(&self) -> String { self.opts.borrow().monitor.clone() }
 
@@ -389,6 +441,36 @@ impl Board {
         }
         id
     }
+    /// Eimer: Kreis oder Rahmen unter dem Punkt mit der aktuellen Farbe füllen
+    /// (nochmal = Füllung weg); `border` setzt stattdessen Umrandung und Stärke
+    fn fill_at(&self, p: (f64, f64), border: bool) {
+        let hit = {
+            let objs = self.objects.borrow();
+            objs.iter().rev().find(|(_, st)| {
+                let ty = fs(st, "type");
+                let Some(r) = f4(st, "rect") else { return false };
+                if ty == "rect" || ty == "card" {
+                    ty == "rect" && p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]
+                } else if ty == "ellipse" {
+                    let (cx, cy, rx, ry) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, (r[2] / 2.0).max(1e-4), (r[3] / 2.0).max(1e-4));
+                    ((p.0 - cx) / rx).powi(2) + ((p.1 - cy) / ry).powi(2) <= 1.0
+                } else { false }
+            }).map(|(id, st)| (id.clone(), fs(st, "fill")))
+        };
+        let Some((id, old)) = hit else { return };
+        let mut m = Map::new();
+        let c = self.color();
+        if border {
+            m.insert("color".into(), json!(c));
+            m.insert("width".into(), json!(self.width()));
+        } else {
+            let k = crate::model::parse_color(&c);
+            let fill = crate::model::color_hex(k.0, k.1, k.2, 0.45);
+            m.insert("fill".into(), json!(if old.eq_ignore_ascii_case(&fill) { "#00000000".to_string() } else { fill }));
+        }
+        self.update(&id, m);
+    }
+
     fn update(&self, id: &str, fields: Map<String, Value>) {
         let mut objs = self.objects.borrow_mut();
         let Some(o) = objs.iter_mut().find(|o| o.0 == id) else { return };
@@ -486,7 +568,7 @@ impl Board {
                 m.insert("points".into(), Value::Array(pts.iter().map(|p| json!([r5(p.0), r5(p.1)])).collect()));
                 if t == Tool::Marker {
                     // Textmarker: breit und durchscheinend
-                    let c = crate::model::parse_color(&col);
+                    let c = crate::model::parse_color(&self.marker_color.borrow());
                     m.insert("color".into(), json!(crate::model::color_hex(c.0, c.1, c.2, 0.4)));
                     m.insert("width".into(), json!(r5(self.width() * 4.0)));
                     return Some(m);
@@ -525,7 +607,11 @@ pub fn run(args: &[String]) -> i32 {
         popover .wb-primary { background: #00c853; color: #041318; font-weight: 700; }
         .wb-grip { color: rgba(245,248,250,0.5); }
         .wb-sep { background: rgba(255,255,255,0.12); min-height: 1px; margin: 4px 6px; }
-        popover contents { background: #06151d; color: #f5f8fa; }");
+        popover contents { background: #06151d; color: #f5f8fa; }
+        window.wb-panel { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
+        .wb-panel .wb-head { font-weight: 700; color: #f5f8fa; }
+        .wb-panel .wb-dim { color: rgba(245,248,250,0.65); }
+        .wb-panel .wb-primary { background: #00c853; color: #041318; font-weight: 700; }");
     if let Some(d) = gdk::Display::default() { gtk::style_context_add_provider_for_display(&d, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION); }
 
     let canvas = gtk::Window::new();
@@ -605,11 +691,11 @@ pub fn run(args: &[String]) -> i32 {
     color_btn.set_child(Some(&color_area));
     color_btn.set_tooltip_text(Some("Farbe"));
     col.append(&color_btn);
-    let width_btn = gtk::Button::new();
-    width_btn.set_tooltip_text(Some("Strichstärke (dünn, mittel, dick)"));
+    let width_btn = gtk::MenuButton::new();
+    width_btn.set_tooltip_text(Some("Strichstärke wählen"));
     col.append(&width_btn);
     col.append(&sep());
-    let card_btn = gtk::MenuButton::new();
+    let card_btn = gtk::ToggleButton::new();
     card_btn.set_child(Some(&crate::ui::icons::widget("card", 18)));
     card_btn.set_tooltip_text(Some("Projektkarte (Überschrift, Notiz, Aufgaben)"));
     col.append(&card_btn);
@@ -644,17 +730,21 @@ pub fn run(args: &[String]) -> i32 {
         color_area: color_area.clone(),
         width_btn: width_btn.clone(),
         last_pointer: Cell::new(0),
+        marker_color: RefCell::new(MARKERS[0].0.to_string()),
+        clicks: RefCell::new(Vec::new()),
+        show_clicks: Cell::new(true),
+        text_win: RefCell::new(None),
     });
     for (t, b) in &tool_btns { if *t == Tool::Arrow { b.set_active(true); } }
     let set_width_label = {
         let bd = Rc::downgrade(&board);
         move || {
             if let Some(b) = bd.upgrade() {
-                let i = b.opts.borrow().width.min(2);
+                let i = b.opts.borrow().width.min(WIDTHS.len() - 1);
                 let da = gtk::DrawingArea::new();
                 da.set_content_width(18);
                 da.set_content_height(18);
-                let lw = [1.5, 3.0, 5.5][i];
+                let lw = [1.0, 2.0, 3.0, 4.5, 6.5][i];
                 da.set_draw_func(move |w, cr, s, _| {
                     let c = w.color();
                     cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, 1.0);
@@ -706,14 +796,44 @@ pub fn run(args: &[String]) -> i32 {
         }
         pop.set_child(Some(&grid));
         color_btn.set_popover(Some(&pop));
+        let dir = if opts.right { gtk::ArrowType::Left } else { gtk::ArrowType::Right };
+        color_btn.set_direction(dir);
+        width_btn.set_direction(dir);
     }
     {
         let bd = Rc::downgrade(&board);
         let swl = set_width_label.clone();
-        width_btn.connect_clicked(move |_| {
-            if let Some(b) = bd.upgrade() { let n = (b.opts.borrow().width + 1) % 3; b.opts.borrow_mut().width = n; emit(&json!({"op": "einstellung", "staerke": n})); }
-            swl();
-        });
+        // Auswahl zum Anklicken: jede Stärke als Linie mit Namen
+        let pop = gtk::Popover::new();
+        let lst = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        for (i, (_, name)) in WIDTHS.iter().enumerate() {
+            let b = gtk::Button::new();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let da = gtk::DrawingArea::new();
+            da.set_content_width(44);
+            da.set_content_height(18);
+            let lw = [1.0, 2.0, 3.0, 4.5, 6.5][i];
+            da.set_draw_func(move |_, cr, w, h| {
+                cr.set_source_rgba(0.96, 0.97, 0.98, 1.0);
+                cr.set_line_width(lw);
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.move_to(4.0, h as f64 / 2.0);
+                cr.line_to(w as f64 - 4.0, h as f64 / 2.0);
+                let _ = cr.stroke();
+            });
+            row.append(&da);
+            row.append(&gtk::Label::new(Some(name)));
+            b.set_child(Some(&row));
+            let (bd, swl, p) = (bd.clone(), swl.clone(), pop.clone());
+            b.connect_clicked(move |_| {
+                if let Some(b) = bd.upgrade() { b.opts.borrow_mut().width = i; emit(&json!({"op": "einstellung", "staerke": i})); }
+                swl();
+                p.popdown();
+            });
+            lst.append(&b);
+        }
+        pop.set_child(Some(&lst));
+        width_btn.set_popover(Some(&pop));
     }
     // Symbol-Auswahl: Klick auf das Symbol-Werkzeug öffnet die Liste
     let sym_pop = gtk::Popover::new();
@@ -743,8 +863,7 @@ pub fn run(args: &[String]) -> i32 {
         #[derive(Default)]
         struct CardEdit { id: Option<String>, title: String, private: bool, lines: Vec<String> }
         let ce = Rc::new(RefCell::new(CardEdit { title: "Überschrift".into(), ..Default::default() }));
-        let pop = gtk::Popover::new();
-        pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+        let pop = input_window(&bar);
         let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
         bx.set_margin_top(10); bx.set_margin_bottom(10); bx.set_margin_start(10); bx.set_margin_end(10);
         bx.set_size_request(300, -1);
@@ -788,10 +907,38 @@ pub fn run(args: &[String]) -> i32 {
         let b_new = gtk::Button::with_label("+ Neue Projektkarte");
         b_new.add_css_class("wb-primary");
         let b_hide = gtk::Button::with_label("Ausblenden");
-        row2.append(&b_new); row2.append(&b_hide);
+        let b_close = gtk::Button::with_label("Fertig");
+        b_close.set_tooltip_text(Some("Feld schließen, die Karte bleibt stehen (Esc)"));
+        row2.append(&b_new); row2.append(&b_hide); row2.append(&b_close);
         bx.append(&row2);
         pop.set_child(Some(&bx));
-        card_btn.set_popover(Some(&pop));
+        {
+            // Knopf in der Leiste öffnet und schließt das Kartenfeld neben der Leiste
+            let (pw, bd) = (pop.clone(), Rc::downgrade(&board));
+            card_btn.connect_toggled(move |btn| {
+                let pop = &pw;
+                if btn.is_active() {
+                    if let Some(b) = bd.upgrade() {
+                        let o = b.opts.borrow();
+                        let off = 10 + b.bar.width().max(40) + 8;
+                        if o.right { place_input(pop, None, Some(off), o.top); } else { place_input(pop, Some(off), None, o.top); }
+                    }
+                    pop.present();
+                } else {
+                    pop.set_visible(false);
+                }
+            });
+            let cb = card_btn.clone();
+            b_close.connect_clicked(move |_| cb.set_active(false));
+            let keys = gtk::EventControllerKey::new();
+            let cb = card_btn.clone();
+            keys.connect_key_pressed(move |_, k, _, _| {
+                if k == gdk::Key::Escape { cb.set_active(false); glib::Propagation::Stop } else { glib::Propagation::Proceed }
+            });
+            pop.add_controller(keys);
+            let cb = card_btn.clone();
+            pop.connect_close_request(move |_| { cb.set_active(false); glib::Propagation::Stop });
+        }
 
         // Text der Karte im Kartenformat und an die Zeichenebene geben
         let publish: Rc<dyn Fn()> = {
@@ -806,7 +953,10 @@ pub fn run(args: &[String]) -> i32 {
                 let (sw, sh) = b.size();
                 let (wf, size) = (0.24, 0.02);
                 let hpx = crate::annot::card_height(&text, wf * sw, size * sh);
-                let x = if b.opts.borrow().right { 1.0 - wf - 0.05 } else { 0.05 };
+                // gegenüber der Leiste, damit das Kartenfeld die Karte nicht verdeckt
+                let x = if b.opts.borrow().right { 0.05 } else { 1.0 - wf - 0.05 };
+                let n_cards = b.objects.borrow().iter().filter(|o| fs(&o.1, "type") == "card").count();
+                let y0 = 0.1 + 0.04 * (n_cards % 8) as f64;
                 let r5 = |v: f64| (v * 100000.0).round() / 100000.0;
                 match c.id.clone() {
                     Some(id) => {
@@ -819,7 +969,7 @@ pub fn run(args: &[String]) -> i32 {
                     None => {
                         let mut m = Map::new();
                         m.insert("type".into(), json!("card"));
-                        m.insert("rect".into(), json!([r5(x), 0.1, wf, r5(hpx / sh)]));
+                        m.insert("rect".into(), json!([r5(x), r5(y0), wf, r5(hpx / sh)]));
                         m.insert("text".into(), json!(text));
                         m.insert("size".into(), json!(size));
                         m.insert("color".into(), json!("#00c853"));
@@ -919,30 +1069,52 @@ pub fn run(args: &[String]) -> i32 {
         {
             // beim Öffnen: Tastatur für die Eingabefelder, Karte erscheint sofort
             let (bd, ce2, publish2, e_title2) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
+            let _ = &bd;
             pop.connect_show(move |_| {
                 let (ce, publish, e_title) = (&ce2, &publish2, &e_title2);
-                if let Some(b) = bd.upgrade() { if ls::available() { ls::keyboard(wptr(&b.bar), ls::KB_EXCLUSIVE); } }
                 let t = e_title.text().to_string();
                 if !t.trim().is_empty() { ce.borrow_mut().title = t; }
                 if ce.borrow().id.is_none() { publish(); }
             });
             let (bd, ce, publish, e_title) = (Rc::downgrade(&board), ce.clone(), publish.clone(), e_title.clone());
-            pop.connect_closed(move |_| {
-                if let Some(b) = bd.upgrade() { if ls::available() { ls::keyboard(wptr(&b.bar), ls::KB_NONE); } }
+            let _ = &bd;
+            pop.connect_hide(move |_| {
                 // Überschrift auch ohne Enter übernehmen
                 let t = e_title.text().to_string();
                 if !t.trim().is_empty() && t != ce.borrow().title { ce.borrow_mut().title = t; publish(); }
             });
         }
     }
+    // Textmarker-Farben: Klick auf das Textmarker-Werkzeug öffnet die Auswahl
+    let mk_pop = gtk::Popover::new();
+    {
+        let rowb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        for (c, name) in MARKERS {
+            let b = gtk::Button::new();
+            b.set_tooltip_text(Some(name));
+            let da = gtk::DrawingArea::new();
+            da.set_content_width(26);
+            da.set_content_height(14);
+            let cc = c.to_string();
+            da.set_draw_func(move |_, cr, w, h| { let k = col_of(&cc); cr.rectangle(0.0, 0.0, w as f64, h as f64); cr.set_source_rgba(k.0, k.1, k.2, 0.75); let _ = cr.fill(); });
+            b.set_child(Some(&da));
+            let (bd, p, cc) = (Rc::downgrade(&board), mk_pop.clone(), c.to_string());
+            b.connect_clicked(move |_| { if let Some(bd) = bd.upgrade() { *bd.marker_color.borrow_mut() = cc.clone(); } p.popdown(); });
+            rowb.append(&b);
+        }
+        mk_pop.set_child(Some(&rowb));
+        mk_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+    }
     for (t, b) in &tool_btns {
         let bd = Rc::downgrade(&board);
         let t = *t;
         let sp = sym_pop.clone();
+        let mp = mk_pop.clone();
         b.connect_toggled(move |b| {
             if !b.is_active() { return; }
             if let Some(bd) = bd.upgrade() { bd.select_tool(t); }
             if t == Tool::Symbol { if sp.parent().is_some() { sp.unparent(); } sp.set_parent(b); sp.popup(); }
+            if t == Tool::Marker { if mp.parent().is_some() { mp.unparent(); } mp.set_parent(b); mp.popup(); }
         });
     }
     {
@@ -954,11 +1126,17 @@ pub fn run(args: &[String]) -> i32 {
     {
         let bd = Rc::downgrade(&board);
         let sp = sym_pop.clone();
+        let mp = mk_pop.clone();
+        let cb2 = color_btn.clone();
         side_btn.connect_clicked(move |_| {
             if let Some(b) = bd.upgrade() {
                 let r = !b.opts.borrow().right;
                 b.opts.borrow_mut().right = r;
                 sp.set_position(if r { gtk::PositionType::Left } else { gtk::PositionType::Right });
+                mp.set_position(if r { gtk::PositionType::Left } else { gtk::PositionType::Right });
+                let dir = if r { gtk::ArrowType::Left } else { gtk::ArrowType::Right };
+                cb2.set_direction(dir);
+                b.width_btn.set_direction(dir);
                 b.place_bar();
                 emit(&json!({"op": "einstellung", "seite": if r { "rechts" } else { "links" }}));
             }
@@ -1012,6 +1190,21 @@ pub fn run(args: &[String]) -> i32 {
             }
             for (_, st) in b.objects.borrow().iter() { draw_object(cr, st, w, h); }
             if let Some(p) = b.preview.borrow().as_ref() { draw_object(cr, p, w, h); }
+            // Klick-Ringe: wachsen und verblassen in 0,7 s
+            {
+                let now = now_ms();
+                let k = col_of(CLICK_COLOR);
+                for (x, y, t) in b.clicks.borrow().iter() {
+                    let a = ((now - t) as f64 / 700.0).clamp(0.0, 1.0);
+                    let r = h * (0.012 + 0.03 * a);
+                    cr.arc(x * w, y * h, r, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgba(k.0, k.1, k.2, 0.35 * (1.0 - a));
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(k.0, k.1, k.2, 0.95 * (1.0 - a));
+                    cr.set_line_width((h * 0.004).max(2.5));
+                    let _ = cr.stroke();
+                }
+            }
             if b.drawing.get() {
                 // dezenter Rahmen: Zeichenmodus ist an (wird nicht mitgefilmt)
                 cr.set_source_rgba(1.0, 0.24, 0.24, 0.55);
@@ -1028,7 +1221,8 @@ pub fn run(args: &[String]) -> i32 {
         let drag = gtk::GestureDrag::new();
         let bd = Rc::downgrade(&board);
         let (ds, dp, pid) = (drag_start.clone(), drag_pts.clone(), pointer_id.clone());
-        drag.connect_drag_begin(move |_, x, y| {
+        drag.connect_drag_begin(move |g, x, y| {
+            let shift = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
             let Some(b) = bd.upgrade() else { return };
             let (w, h) = b.size();
             let p = (x / w, y / h);
@@ -1037,6 +1231,10 @@ pub fn run(args: &[String]) -> i32 {
             dp.borrow_mut().push(p);
             let r5 = |v: f64| (v * 100000.0).round() / 100000.0;
             match b.tool.get() {
+                Tool::Fill => {
+                    // oberste Form unter dem Klick füllen oder (Umschalt) umranden
+                    b.fill_at(p, shift);
+                }
                 Tool::Pointer => {
                     let mut m = Map::new();
                     m.insert("type".into(), json!("pointer"));
@@ -1065,17 +1263,25 @@ pub fn run(args: &[String]) -> i32 {
                     b.add(m);
                 }
                 Tool::Text => {
-                    // kleines Eingabefeld an der Stelle; Tastatur nur solange es offen ist
-                    let pop = gtk::Popover::new();
+                    // kleines Eingabefenster an der Stelle, mit eigener Tastatur;
+                    // ein zweiter Klick schließt ein offenes Feld nur
+                    let open = b.text_win.borrow_mut().take();
+                    if let Some(w) = open { w.destroy(); return; }
+                    let win = input_window(&b.canvas);
+                    *b.text_win.borrow_mut() = Some(win.clone());
+                    {
+                        let bd = Rc::downgrade(&b);
+                        win.connect_destroy(move |_| { if let Some(b) = bd.upgrade() { b.text_win.borrow_mut().take(); } });
+                    }
                     let entry = gtk::Entry::new();
-                    entry.set_placeholder_text(Some("Text, dann Eingabe"));
-                    entry.set_width_chars(24);
-                    pop.set_child(Some(&entry));
-                    pop.set_parent(&b.area);
-                    pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                    ls::keyboard(wptr(&b.canvas), ls::KB_EXCLUSIVE);
+                    entry.set_placeholder_text(Some("Text, dann Eingabe (Esc = abbrechen)"));
+                    entry.set_width_chars(28);
+                    entry.set_margin_top(6); entry.set_margin_bottom(6); entry.set_margin_start(6); entry.set_margin_end(6);
+                    win.set_child(Some(&entry));
+                    let maxx = (b.area.width() - 320).max(0);
+                    place_input(&win, Some((x as i32).min(maxx)), None, y as i32 - 20);
                     let bd2 = Rc::downgrade(&b);
-                    let pp = pop.clone();
+                    let ww = win.clone();
                     entry.connect_activate(move |e| {
                         let t = e.text().to_string();
                         if let Some(b) = bd2.upgrade() {
@@ -1093,15 +1299,15 @@ pub fn run(args: &[String]) -> i32 {
                                 b.add(m);
                             }
                         }
-                        pp.popdown();
+                        ww.destroy();
                     });
-                    let bd3 = Rc::downgrade(&b);
-                    pop.connect_closed(move |p| {
-                        if let Some(b) = bd3.upgrade() { ls::keyboard(wptr(&b.canvas), if b.drawing.get() { ls::KB_ON_DEMAND } else { ls::KB_NONE }); }
-                        let p = p.clone();
-                        glib::idle_add_local_once(move || p.unparent());
+                    let keys = gtk::EventControllerKey::new();
+                    let ww = win.clone();
+                    keys.connect_key_pressed(move |_, k, _, _| {
+                        if k == gdk::Key::Escape { ww.destroy(); glib::Propagation::Stop } else { glib::Propagation::Proceed }
                     });
-                    pop.popup();
+                    win.add_controller(keys);
+                    win.present();
                     entry.grab_focus();
                 }
                 _ => {}
@@ -1177,6 +1383,7 @@ pub fn run(args: &[String]) -> i32 {
 
     // ---- Befehle vom Rekorder (Standardeingabe)
     let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let tx_click = tx.clone();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut line = String::new();
@@ -1188,6 +1395,25 @@ pub fn run(args: &[String]) -> i32 {
             }
         }
     });
+    // Mausklicks als Ringe zeigen: evdev für die Taste, Hyprland für die Stelle
+    {
+        let tx = tx_click;
+        let mon_name = opts.monitor.clone();
+        std::thread::spawn(move || {
+            let mice = crate::recorder::input::open_mice();
+            if mice.is_empty() || !crate::recorder::hypr::available() { return; }
+            loop {
+                let clicks = crate::recorder::input::poll_clicks(&mice, 500);
+                if clicks.is_empty() { continue; }
+                let Some((x, y)) = crate::recorder::hypr::cursor_pos() else { continue };
+                let mons = crate::recorder::hypr::monitors();
+                let Some(m) = mons.iter().find(|m| m.name == mon_name).or(mons.first()) else { continue };
+                let (u, v) = ((x - m.x) / m.w, (y - m.y) / m.h);
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) { continue; }
+                if tx.send(format!("klick {u} {v}")).is_err() { break; }
+            }
+        });
+    }
     let main_loop = glib::MainLoop::new(None, false);
     {
         let bd = Rc::downgrade(&board);
@@ -1200,6 +1426,12 @@ pub fn run(args: &[String]) -> i32 {
                     "zeichnen an" => b.set_drawing(true),
                     "zeichnen aus" => b.set_drawing(false),
                     "ende" => { ml.quit(); return glib::ControlFlow::Break; }
+                    "klicks an" => b.show_clicks.set(true),
+                    "klicks aus" => b.show_clicks.set(false),
+                    c if c.starts_with("klick ") => {
+                        let v: Vec<f64> = c[6..].split(' ').filter_map(|x| x.parse().ok()).collect();
+                        if v.len() == 2 && b.show_clicks.get() { b.clicks.borrow_mut().push((v[0], v[1], now_ms())); }
+                    }
                     // zum Prüfen ohne Maus: einige Markierungen setzen
                     "beispiel" => {
                         let m = |v: Value| v.as_object().cloned().unwrap_or_default();
@@ -1215,6 +1447,13 @@ pub fn run(args: &[String]) -> i32 {
                     }
                     _ => {}
                 }
+            }
+            // Klick-Ringe weiterzeichnen, bis sie verblasst sind
+            if let Some(b) = bd.upgrade() {
+                let now = now_ms();
+                let had = !b.clicks.borrow().is_empty();
+                b.clicks.borrow_mut().retain(|c| now - c.2 < 750);
+                if had { b.area.queue_draw(); }
             }
             glib::ControlFlow::Continue
         });

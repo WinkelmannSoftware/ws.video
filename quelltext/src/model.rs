@@ -177,7 +177,7 @@ impl Default for CursorFx {
             highlight: false,
             highlight_color: "#ffd23d".into(),
             clicks: true,
-            click_color: "#ff8a3d".into(),
+            click_color: "#f2ff00".into(),
         }
     }
 }

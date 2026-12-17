@@ -213,7 +213,19 @@ pub struct Card {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum CardLine { Note(String), Section(String), Task(bool, String), Bullet(String) }
+pub enum CardLine {
+    Note(String), Section(String), Task(bool, String), Bullet(String),
+    /// Bild (Pfad), Video (Pfad), Link (Adresse, Titel), Datei (Pfad), Farbmuster (#rrggbb …), Verbindung zu einer Karte (Überschrift)
+    Image(String), Video(String), Link(String, String), File(String), Colors(Vec<String>), Connect(String),
+}
+
+/// Präfix einer Kartenzeile (ohne Groß-/Kleinschreibung), z. B. „Bild:“
+fn prefixed<'a>(l: &'a str, keys: &[&str]) -> Option<&'a str> {
+    for k in keys {
+        if l.len() >= k.len() && l.is_char_boundary(k.len()) && l[..k.len()].eq_ignore_ascii_case(k) { return Some(l[k.len()..].trim()); }
+    }
+    None
+}
 
 pub fn card_parse(text: &str) -> Card {
     let mut c = Card::default();
@@ -226,6 +238,18 @@ pub fn card_parse(text: &str) -> Card {
         else if let Some(t) = l.strip_prefix("[x]").or_else(|| l.strip_prefix("[X]")) { c.lines.push(CardLine::Task(true, t.trim().into())); }
         else if let Some(t) = l.strip_prefix("[ ]").or_else(|| l.strip_prefix("[]")) { c.lines.push(CardLine::Task(false, t.trim().into())); }
         else if let Some(t) = l.strip_prefix("- ") { c.lines.push(CardLine::Bullet(t.trim().into())); }
+        else if let Some(t) = prefixed(l, &["Bild:", "Image:"]) { c.lines.push(CardLine::Image(t.into())); }
+        else if let Some(t) = prefixed(l, &["Video:"]) { c.lines.push(CardLine::Video(t.into())); }
+        else if let Some(t) = prefixed(l, &["Datei:", "File:"]) { c.lines.push(CardLine::File(t.into())); }
+        else if let Some(t) = prefixed(l, &["Farben:", "Farbe:", "Colors:"]) {
+            c.lines.push(CardLine::Colors(t.split(|ch: char| ch == ',' || ch.is_whitespace()).filter(|x| x.starts_with('#') && x.len() >= 4).map(|x| x.to_string()).collect()));
+        }
+        else if let Some(t) = prefixed(l, &["Link:"]) {
+            // „Link: Titel | https://…“ oder nur die Adresse
+            let (title, url) = match t.split_once('|') { Some((a, b)) => (a.trim().to_string(), b.trim().to_string()), None => (String::new(), t.to_string()) };
+            c.lines.push(CardLine::Link(url, title));
+        }
+        else if let Some(t) = l.strip_prefix("->").or_else(|| l.strip_prefix("→")) { c.lines.push(CardLine::Connect(t.trim().into())); }
         else { c.lines.push(CardLine::Note(l.into())); }
     }
     c
@@ -254,9 +278,12 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
     };
     // erst messen, dann zeichnen (Hintergrund braucht die Höhe)
     let mut ops: Vec<(f64, f64, gtk::pango::Layout, (f64, f64, f64), Option<bool>)> = Vec::new();
+    // Bilder, Videos, Farbmuster, Symbole von Link und Datei: (x, y, w, h, Art)
+    let mut extras: Vec<(f64, f64, f64, f64, Extra)> = Vec::new();
     let mut cy = pad;
     let dark = (0.05, 0.11, 0.16);
     let dim = (0.27, 0.33, 0.38);
+    let link_col = (0.09, 0.42, 0.9);
     // Chips: Uhrzeit und Kennzeichnungen
     let mut chips: Vec<(f64, f64, gtk::pango::Layout, bool)> = Vec::new();
     let mut cx = 0.0;
@@ -271,6 +298,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
         cy += h + base * 0.35;
     }
     let mut first_section = true;
+    let icon_w = base * 1.6;
     for line in &card.lines {
         match line {
             CardLine::Note(t) => { let l = layout(t, base * 0.95, false, inner); let h = l.pixel_size().1 as f64; ops.push((pad, cy, l, dim, None)); cy += h + base * 0.3; }
@@ -295,6 +323,45 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                 ops.push((pad, cy, l, dark, None));
                 cy += h + base * 0.3;
             }
+            CardLine::Image(path) | CardLine::Video(path) => {
+                let video = matches!(line, CardLine::Video(_));
+                let max_h = base * 9.0;
+                let surf = media_preview(path, video, inner, max_h);
+                let (w0, h0) = surf.as_ref().map(|s| (s.width() as f64, s.height() as f64)).unwrap_or((inner, base * 5.0));
+                let k = (inner / w0).min(max_h / h0).min(1.0);
+                let (iw, ih) = if surf.is_some() { (w0 * k, h0 * k) } else { (inner, base * 5.0) };
+                cy += base * 0.2;
+                extras.push((pad, cy, iw, ih, Extra::Media(surf, video, path.clone())));
+                cy += ih + base * 0.5;
+            }
+            CardLine::Link(..) | CardLine::File(_) => {
+                let (file, label) = match line {
+                    CardLine::File(p) => (true, std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.clone())),
+                    CardLine::Link(u, t) => (false, if t.is_empty() { u.trim_start_matches("https://").trim_start_matches("http://").to_string() } else { t.clone() }),
+                    _ => unreachable!(),
+                };
+                let l = layout(&label, base * 0.95, !file, inner - icon_w - base * 0.5);
+                let h = (l.pixel_size().1 as f64).max(icon_w);
+                extras.push((pad, cy + (h - icon_w) / 2.0, icon_w, icon_w, if file { Extra::FileIcon(file_ext(&label)) } else { Extra::LinkIcon }));
+                ops.push((pad + icon_w + base * 0.5, cy + (h - l.pixel_size().1 as f64) / 2.0, l, if file { dark } else { link_col }, None));
+                cy += h + base * 0.45;
+            }
+            CardLine::Colors(cols) => {
+                if cols.is_empty() { continue; }
+                let sw = base * 2.2;
+                let labels: Vec<_> = cols.iter().map(|c| layout(c, base * 0.6, false, 1e6)).collect();
+                let lw = labels.iter().map(|l| l.pixel_size().0 as f64).fold(0.0, f64::max);
+                let step = sw.max(lw) + base * 0.6;
+                let per_row = ((inner + base * 0.6) / step).floor().max(1.0) as usize;
+                for (i, (c, l)) in cols.iter().zip(labels).enumerate() {
+                    let (r, k) = (i / per_row, i % per_row);
+                    extras.push((pad + k as f64 * step, cy + r as f64 * (sw + base * 1.4), sw, sw, Extra::Swatch(c.clone())));
+                    ops.push((pad + k as f64 * step, cy + r as f64 * (sw + base * 1.4) + sw + base * 0.15, l, dim, None));
+                }
+                let rows = (cols.len() + per_row - 1) / per_row;
+                cy += rows as f64 * (sw + base * 1.4) + base * 0.2;
+            }
+            _ => {}
         }
     }
     let total = cy + pad * 0.8;
@@ -322,6 +389,91 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
         cr.move_to(x + pad + chx + base * 0.45, y + pad + (chip_h - l.pixel_size().1 as f64) / 2.0);
         pangocairo::functions::show_layout(cr, l);
     }
+    for (ex, ey, ew, eh, kind) in &extras {
+        let (ex, ey) = (x + ex, y + ey);
+        match kind {
+            Extra::Media(surf, video, path) => {
+                crate::ui::rounded_rect(cr, ex, ey, *ew, *eh, base * 0.35);
+                let _ = cr.save();
+                cr.clip_preserve();
+                match surf {
+                    Some(sf) => {
+                        cr.new_path();
+                        cr.translate(ex, ey);
+                        cr.scale(ew / sf.width() as f64, eh / sf.height() as f64);
+                        let _ = cr.set_source_surface(sf, 0.0, 0.0);
+                        let _ = cr.paint();
+                    }
+                    None => {
+                        cr.set_source_rgb(0.9, 0.92, 0.94);
+                        let _ = cr.fill();
+                        let l = layout(&std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), base * 0.75, false, ew - base);
+                        cr.set_source_rgb(dim.0, dim.1, dim.2);
+                        cr.move_to(ex + base * 0.5, ey + eh - base * 1.4);
+                        pangocairo::functions::show_layout(cr, &l);
+                    }
+                }
+                let _ = cr.restore();
+                if *video {
+                    // Abspielknopf in der Mitte
+                    let (mx, my, r) = (ex + ew / 2.0, ey + eh / 2.0, base * 1.4);
+                    cr.arc(mx, my, r, 0.0, 2.0 * std::f64::consts::PI);
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.55);
+                    let _ = cr.fill();
+                    cr.move_to(mx - r * 0.35, my - r * 0.5);
+                    cr.line_to(mx + r * 0.55, my);
+                    cr.line_to(mx - r * 0.35, my + r * 0.5);
+                    cr.close_path();
+                    cr.set_source_rgb(1.0, 1.0, 1.0);
+                    let _ = cr.fill();
+                }
+            }
+            Extra::Swatch(c) => {
+                let k = parse_color(c);
+                crate::ui::rounded_rect(cr, ex, ey, *ew, *eh, base * 0.35);
+                cr.set_source_rgba(k.0, k.1, k.2, 1.0);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.15);
+                cr.set_line_width(1.0);
+                let _ = cr.stroke();
+            }
+            Extra::LinkIcon => {
+                cr.arc(ex + ew / 2.0, ey + eh / 2.0, ew / 2.0 - 1.0, 0.0, 2.0 * std::f64::consts::PI);
+                cr.set_source_rgb(link_col.0, link_col.1, link_col.2);
+                cr.set_line_width((base * 0.1).max(1.2));
+                let _ = cr.stroke();
+                cr.move_to(ex + ew * 0.35, ey + eh * 0.65);
+                cr.line_to(ex + ew * 0.66, ey + eh * 0.34);
+                cr.move_to(ex + ew * 0.42, ey + eh * 0.34);
+                cr.line_to(ex + ew * 0.66, ey + eh * 0.34);
+                cr.line_to(ex + ew * 0.66, ey + eh * 0.58);
+                let _ = cr.stroke();
+            }
+            Extra::FileIcon(ext) => {
+                // Blatt mit Eselsohr und Endung
+                let (fw, fh) = (ew * 0.78, eh);
+                let fx = ex + (ew - fw) / 2.0;
+                let fold = fw * 0.3;
+                cr.move_to(fx, ey);
+                cr.line_to(fx + fw - fold, ey);
+                cr.line_to(fx + fw, ey + fold);
+                cr.line_to(fx + fw, ey + fh);
+                cr.line_to(fx, ey + fh);
+                cr.close_path();
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgb(dark.0, dark.1, dark.2);
+                cr.set_line_width((base * 0.09).max(1.0));
+                let _ = cr.stroke();
+                if !ext.is_empty() {
+                    let l = layout(&ext.to_uppercase(), base * 0.42, true, 1e6);
+                    let (tw, th) = l.pixel_size();
+                    cr.move_to(fx + (fw - tw as f64) / 2.0, ey + fh * 0.62 - th as f64 / 2.0);
+                    pangocairo::functions::show_layout(cr, &l);
+                }
+            }
+        }
+    }
     for (lx, ly, l, col, task) in &ops {
         if let Some(done) = task {
             let bx = base * 1.15;
@@ -348,6 +500,80 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
         pangocairo::functions::show_layout(cr, l);
     }
     total
+}
+
+enum Extra { Media(Option<cairo::ImageSurface>, bool, String), Swatch(String), LinkIcon, FileIcon(String) }
+
+pub fn file_ext(name: &str) -> String { std::path::Path::new(name).extension().map(|e| e.to_string_lossy().chars().take(4).collect()).unwrap_or_default() }
+
+/// Vorschaubild für Bild oder Video in einer Karte (zwischengespeichert). Video nur, wenn GStreamer läuft.
+fn media_preview(path: &str, video: bool, w: f64, h: f64) -> Option<cairo::ImageSurface> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<std::collections::HashMap<String, (i32, i32, i32, Vec<u8>)>>> = Mutex::new(None);
+    let key = format!("{video}|{path}|{:.0}x{:.0}", w, h);
+    let mk = |(sw, sh, stride, data): (i32, i32, i32, Vec<u8>)| cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, sw, sh, stride).ok();
+    if let Some(v) = CACHE.lock().ok()?.as_ref().and_then(|m| m.get(&key)).cloned() { return mk(v); }
+    let pb = card_path(path);
+    let p = pb.as_path();
+    if !p.is_file() { return None; }
+    let surf = if video {
+        if !gst::INITIALIZED.load(std::sync::atomic::Ordering::SeqCst) { return None; }
+        let f = crate::engine::frame_at(&p.to_string_lossy(), 1.0, (h * 2.0).round() as i32)?;
+        let src = crate::ui::frame_surface(&f)?;
+        let out = cairo::ImageSurface::create(cairo::Format::ARgb32, f.w, f.h).ok()?;
+        { let cr = cairo::Context::new(&out).ok()?; cr.set_source_surface(&src, 0.0, 0.0).ok()?; cr.paint().ok()?; }
+        out
+    } else {
+        let pb = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(p, (w * 2.0).round() as i32, (h * 2.0).round() as i32, true).ok()?;
+        let out = cairo::ImageSurface::create(cairo::Format::ARgb32, pb.width(), pb.height()).ok()?;
+        { let cr = cairo::Context::new(&out).ok()?; gtk::gdk::prelude::GdkCairoContextExt::set_source_pixbuf(&cr, &pb, 0.0, 0.0); cr.paint().ok()?; }
+        out
+    };
+    let (sw, sh, stride) = (surf.width(), surf.height(), surf.stride());
+    surf.flush();
+    let data = surf.take_data().ok()?.to_vec();
+    if let Ok(mut g) = CACHE.lock() { g.get_or_insert_with(Default::default).insert(key, (sw, sh, stride, data.clone())); }
+    mk((sw, sh, stride, data))
+}
+
+/// Ordner, gegen den relative Pfade in Karten aufgelöst werden (Projekt- oder Paketordner)
+static CARD_BASE: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+pub fn set_card_base(dir: &std::path::Path) { if let Ok(mut g) = CARD_BASE.write() { *g = Some(dir.to_path_buf()); } }
+fn card_path(p: &str) -> PathBuf {
+    let pb = PathBuf::from(p);
+    if pb.is_absolute() { return pb; }
+    let base = CARD_BASE.read().ok().and_then(|g| g.clone());
+    // im Projektordner, sonst eine Ebene darüber (Paket, wenn das Projekt in ws-video/ liegt)
+    if let Some(b) = base {
+        if b.join(&pb).exists() { return b.join(&pb); }
+        if let Some(up) = b.parent() { if up.join(&pb).exists() { return up.join(&pb); } }
+    }
+    pb
+}
+
+/// Verbindungslinie zwischen zwei Karten (Rechtecke x, y, b, h): Anfang und Ende an den zugewandten Seiten
+pub fn connector(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> ((f64, f64), (f64, f64)) {
+    let (ac, bc) = ((a.0 + a.2 / 2.0, a.1 + a.3 / 2.0), (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0));
+    let (dx, dy) = (bc.0 - ac.0, bc.1 - ac.1);
+    if dy.abs() * 1.4 >= dx.abs() {
+        if dy >= 0.0 { ((ac.0, a.1 + a.3), (bc.0, b.1)) } else { ((ac.0, a.1), (bc.0, b.1 + b.3)) }
+    } else if dx >= 0.0 { ((a.0 + a.2, ac.1), (b.0, bc.1)) } else { ((a.0, ac.1), (b.0 + b.2, bc.1)) }
+}
+
+/// Verbindung zeichnen: gebogene Linie mit Pfeil, Ringe an beiden Enden (wie im Board)
+pub fn draw_connector(cr: &cairo::Context, a: (f64, f64), b: (f64, f64), lw: f64) {
+    let curve = if (b.0 - a.0).abs() > (b.1 - a.1).abs() { 0.12 } else { -0.12 };
+    // Ringe an den Karten, darüber die Linie mit Spitze
+    for p in [a, b] {
+        cr.arc(p.0, p.1, lw * 2.4, 0.0, 2.0 * std::f64::consts::PI);
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgb(0.0, 0.66, 0.42);
+        cr.set_line_width(lw * 0.8);
+        let _ = cr.stroke();
+    }
+    cr.set_source_rgb(0.09, 0.2, 0.29);
+    curved_arrow(cr, a, b, lw, curve, true, false);
 }
 
 /// Höhe einer Karte für eine Breite messen
@@ -446,11 +672,11 @@ pub fn fit_text_height(c: &mut Clip) -> bool {
 
 /// Zeichnet eine Anmerkung in eine PNG-Datei (mit Zwischenspeicher).
 pub fn render(c: &Clip) -> Option<Rendered> {
-    let bulge = if c.kind == Kind::Arrow { c.curve.abs() * (c.w * c.w + c.h * c.h).sqrt() / 2.0 + c.stroke_w * 2.0 } else if c.hand { c.stroke_w * 2.0 + c.w.min(c.h) * 0.06 } else { 0.0 };
+    let bulge = if c.wb_icon == "@verbindung" { c.stroke_w * 3.0 + (c.w * c.w + c.h * c.h).sqrt() * 0.07 } else if c.kind == Kind::Arrow { c.curve.abs() * (c.w * c.w + c.h * c.h).sqrt() / 2.0 + c.stroke_w * 2.0 } else if c.hand { c.stroke_w * 2.0 + c.w.min(c.h) * 0.06 } else { 0.0 };
     let pad = (c.stroke_w / 2.0).ceil() + c.outline.max(0.0).ceil() + if c.shadow { 28.0 } else { 2.0 } + bulge.ceil();
     let key = format!(
-        "v8|{}|{}|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
-        c.wb_card, if c.wb_card { card_time(c.start) } else { String::new() }, c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
+        "v10|{}|{}|{}|{:.3}|{}|{:?}|{:.1}x{:.1}|{:?}|{:.3}|{}|{}|{}|{:.1}|{}|{}|{}|{}|{}|{:.1}|{}|{}|{}|{:.1}|{}|{:?}|{}|{:?}",
+        c.wb_icon, c.wb_card, if c.wb_card { card_time(c.start) } else { String::new() }, c.curve, c.hand, c.kind, c.w, c.h, c.shape, c.radius, c.fill, c.stroke, c.color, c.stroke_w, c.text, c.font, c.bold, c.italic, c.align, c.font_size, c.shadow, c.arrow_dir, c.arrow_head, c.outline, c.outline_color, c.text_colors, FONT_GEN.load(std::sync::atomic::Ordering::Relaxed), c.points
     );
     let path = cache_dir().join(format!("a{:016x}.png", hash_str(&key)));
     let rendered = Rendered { path: path.to_string_lossy().to_string(), pad };
@@ -522,6 +748,10 @@ pub fn render(c: &Clip) -> Option<Rendered> {
                 cr.set_source_rgba(stroke.0, stroke.1, stroke.2, stroke.3);
                 path(&cr, 0.0);
                 let _ = cr.stroke();
+            }
+            Kind::Arrow if c.wb_icon == "@verbindung" => {
+                let (a, b) = arrow_points(c, pad);
+                draw_connector(&cr, a, b, c.stroke_w.max(2.0));
             }
             Kind::Arrow => {
                 if c.shadow {

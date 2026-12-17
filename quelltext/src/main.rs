@@ -38,9 +38,16 @@ fn main() -> anyhow::Result<()> {
         // ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]
         // auch ein wsrec-Paket (Aufnahme aus WS Remote) lässt sich direkt ausgeben
         let p = match wsrec::package_dir(std::path::Path::new(&args[2])) {
-            Some(d) => wsrec::open_package(&d)?.0,
-            None => model::Project::load(std::path::Path::new(&args[2]))?,
+            Some(d) => { annot::set_card_base(&d.join(wsrec::PROJECT_DIR)); wsrec::open_package(&d)?.0 }
+            None => {
+                if let Some(d) = std::fs::canonicalize(&args[2]).ok().and_then(|f| f.parent().map(|d| d.to_path_buf())) { annot::set_card_base(&d); }
+                model::Project::load(std::path::Path::new(&args[2]))?
+            }
         };
+        // Karten mit Bildern: Höhe erst jetzt bestimmbar (Pfade relativ zum Projekt)
+        let mut p = p;
+        for c in p.clips.iter_mut() { annot::fit_text_height(c); }
+        ops::sync_connections(&mut p);
         let height = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(p.height);
         let codec = match args.get(5).map(|s| s.as_str()) { Some("hevc") => engine::Codec::Hevc, Some("av1") => engine::Codec::Av1, _ => engine::Codec::H264 };
         let hardware = args.get(6).map(|s| s != "soft").unwrap_or(true);

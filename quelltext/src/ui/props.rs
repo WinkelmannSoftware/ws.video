@@ -71,7 +71,7 @@ pub struct Props {
     a_gate: gtk::Scale, a_bass: gtk::Scale, a_treble: gtk::Scale, a_status: gtk::Label,
     text: gtk::TextView, font: gtk::FontDialogButton, font_size: gtk::SpinButton, bold: gtk::ToggleButton, italic: gtk::ToggleButton, align: gtk::DropDown, text_color: gtk::ColorDialogButton, outline: gtk::SpinButton, outline_color: gtk::ColorDialogButton, sel_color: gtk::ColorDialogButton, gfont: gtk::Entry, b_gfont: gtk::Button,
     fill: gtk::ColorDialogButton, stroke: gtk::ColorDialogButton, stroke_w: gtk::SpinButton,
-    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton, arrow_curve: gtk::Scale, hand: gtk::CheckButton,
+    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton, arrow_curve: gtk::Scale, hand: gtk::CheckButton, b_card_file: gtk::Button,
     blur: gtk::Scale, pixelate: gtk::CheckButton,
     s_look: gtk::Box, brightness: gtk::Scale, contrast: gtk::Scale, saturation: gtk::Scale, temperature: gtk::Scale, vignette: gtk::Scale, flip_h: gtk::CheckButton, flip_v: gtk::CheckButton,
     cur_show: gtk::CheckButton, cur_scale: gtk::Scale, cur_smooth: gtk::Scale, cur_hl: gtk::CheckButton, cur_hl_color: gtk::ColorDialogButton,
@@ -279,6 +279,9 @@ impl Props {
         text.set_right_margin(6);
         let tscroll = gtk::ScrolledWindow::builder().child(&text).min_content_height(70).hscrollbar_policy(gtk::PolicyType::Never).build();
         s_text.append(&tscroll);
+        let b_card_file = gtk::Button::with_label("Bild, Video oder Datei zur Karte …");
+        b_card_file.set_tooltip_text(Some("Wird in den Projektordner übernommen und als Zeile in die Karte geschrieben"));
+        s_text.append(&b_card_file);
         let fd = gtk::FontDialog::new();
         let font = gtk::FontDialogButton::new(Some(fd));
         font.set_level(gtk::FontLevel::Family);
@@ -436,7 +439,7 @@ impl Props {
             title, name, time_info, x, y, w, h, opacity, crop, shape, radius, border, border_color, shadow, border_row, b_circle: b_circle.clone(),
             chroma, chroma_color, chroma_tol, fade_in, fade_out, fade_in_kind, fade_out_kind, anim_list, volume, muted, volume_label,
             a_denoise, a_lowcut, a_compress, a_normalize, a_voice, a_gate, a_bass, a_treble, a_status,
-            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, arrow_curve, hand, blur, pixelate,
+            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, arrow_curve, hand, b_card_file, blur, pixelate,
             s_look, brightness, contrast, saturation, temperature, vignette, flip_h, flip_v,
             cur_show, cur_scale, cur_smooth, cur_hl, cur_hl_color, cur_clicks, cur_click_color, cur_monitor, cur_info,
             proj_size, proj_w, proj_h, proj_fps,
@@ -557,6 +560,10 @@ impl Props {
         bind!(p.arrow_head, connect_toggled, "arrow_head", |w, c, st| c.arrow_head = w.is_active());
         bind!(p.arrow_curve, connect_value_changed, "curve", |w, c, st| c.curve = w.value() / 100.0);
         bind!(p.hand, connect_toggled, "hand", |w, c, st| c.hand = w.is_active());
+        {
+            let weak = Rc::downgrade(&p);
+            p.b_card_file.connect_clicked(move |_| { if let Some(pp) = weak.upgrade() { pp.choose_card_file(); } });
+        }
         bind!(p.blur, connect_value_changed, "blur", |w, c, st| c.blur = w.value() / 100.0);
         bind!(p.font, connect_font_desc_notify, "font", |w, c, st| { if let Some(f) = w.font_desc().and_then(|d| d.family()) { c.font = f.to_string(); } });
         bind!(p.cur_show, connect_toggled, "cur_show", |w, c, st| { if let Some(k) = c.cursor.as_mut() { k.show = w.is_active(); } });
@@ -770,6 +777,35 @@ impl Props {
         });
     }
 
+    /// Bild, Video oder Datei für eine Projektkarte wählen: Datei in den
+    /// Projektordner übernehmen und als Kartenzeile anhängen
+    pub fn choose_card_file(self: &Rc<Self>) {
+        let Some(ed) = self.ed.upgrade() else { return };
+        let Some(win) = ed.window() else { return };
+        let d = gtk::FileDialog::builder().title("Datei für die Karte wählen").build();
+        let weak = Rc::downgrade(self);
+        d.open(Some(&win), gtk::gio::Cancellable::NONE, move |res| {
+            let (Ok(f), Some(pp)) = (res, weak.upgrade()) else { return };
+            let Some(path) = f.path() else { return };
+            let path = path.to_string_lossy().to_string();
+            let Some(ed) = pp.ed.upgrade() else { return };
+            let path = ed.adopt(&path);
+            let dir = ed.project_dir();
+            let shown = std::path::Path::new(&path).strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or(path.clone());
+            let ext = crate::annot::file_ext(&path).to_lowercase();
+            let prefix = match ext.as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "Bild",
+                "mp4" | "mkv" | "webm" | "mov" | "avi" => "Video",
+                _ => "Datei",
+            };
+            let b = pp.text.buffer();
+            let mut t = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
+            if !t.is_empty() && !t.ends_with('\n') { t.push('\n'); }
+            t.push_str(&format!("{prefix}: {shown}"));
+            b.set_text(&t);
+        });
+    }
+
     pub fn focus_text(&self) {
         self.text.grab_focus();
         let b = self.text.buffer();
@@ -882,6 +918,7 @@ impl Props {
                 vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow | Kind::Stroke));
                 vis(&self.s_arrow, c.kind == Kind::Arrow);
                 self.hand.set_visible(matches!(c.kind, Kind::Arrow | Kind::Shape));
+                self.b_card_file.set_visible(c.wb_card);
                 vis(&self.s_blur, c.kind == Kind::Blur);
                 vis(&self.s_look, visual && c.kind != Kind::Blur);
                 self.pixelate.set_active(c.pixelate);

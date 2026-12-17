@@ -807,6 +807,7 @@ pub fn add_whiteboard(p: &mut Project, lines: &[Value], tm: &TimeMap, monitor: &
         if c.wb_icon == POINTER { ptr_clip.insert(s.id.clone(), c.id); }
         p.clips.push(c);
     }
+    crate::ops::sync_connections(p);
     // Namensschild unter jedem Zeiger mit Namen (z. B. „Jana“), folgt seiner Bewegung
     let ids: Vec<u64> = ptr_clip.values().copied().collect();
     for pid in ids {
@@ -887,7 +888,7 @@ pub fn whiteboard_lines(p: &Project, link: &Link, end_ms: f64) -> (Vec<Value>, V
     let mut items: Vec<(String, f64, f64, Map<String, Value>)> = Vec::new();
     for c in &p.clips {
         if !matches!(c.kind, Kind::Arrow | Kind::Shape | Kind::Text | Kind::Stroke) && c.wb_icon.is_empty() { continue; }
-        if c.wb_icon == NAME_TAG { continue; }
+        if c.wb_icon == NAME_TAG || c.wb_icon == crate::ops::CONNECTOR { continue; }
         let Some(st) = state_from_clip(c, w, h, &link.monitor) else { continue };
         let id = if c.wb_id.is_empty() {
             let id = format!("wv{}", c.id);
@@ -1141,6 +1142,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "0:00 Anfang\n0:03 a\n0:05 c\n");
         assert!(std::fs::read_to_string(dir.join("video.kapitel.vtt")).unwrap().starts_with("WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nAnfang"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn karten_mit_bausteinen_und_verbindung() {
+        use crate::annot::{card_parse, CardLine};
+        let k = card_parse("# A\nBild: medien/bild.png\nVideo: medien/clip.mkv\nLink: Handbuch | https://example.org/x\nDatei: medien/plan.pdf\nFarben: #00c853, #041318 #fff\n-> B");
+        assert_eq!(k.lines, vec![CardLine::Image("medien/bild.png".into()), CardLine::Video("medien/clip.mkv".into()), CardLine::Link("https://example.org/x".into(), "Handbuch".into()), CardLine::File("medien/plan.pdf".into()), CardLine::Colors(vec!["#00c853".into(), "#041318".into(), "#fff".into()]), CardLine::Connect("B".into())]);
+        let mut p = Project { width: 1280, height: 720, ..Default::default() };
+        let a = crate::ops::add_preset(&mut p, "card", 0.0).unwrap();
+        let b = crate::ops::add_preset(&mut p, "card", 0.0).unwrap();
+        { let c = p.clip_mut(a).unwrap(); c.text = "@Board\n# WS.Shop\nVeröffentlichung\n## Medien\nBild: medien/bild.png\nVideo: medien/clip.mkv\nLink: Handbuch | https://example.org/x\nDatei: medien/plan.pdf\nFarben: #00c853 #041318 #1e88e5\n-> WS.CRM".into(); crate::annot::fit_text_height(c); }
+        { let c = p.clip_mut(b).unwrap(); c.text = "# WS.CRM\n## Aufgaben\n[ ] Statistik\n[x] Rückmeldungen".into(); c.x = 760.0; c.y = 380.0; crate::annot::fit_text_height(c); }
+        assert!(crate::ops::sync_connections(&mut p));
+        assert!(!crate::ops::sync_connections(&mut p)); // zweites Mal: nichts zu tun
+        let con: Vec<&Clip> = p.clips.iter().filter(|c| c.wb_icon == crate::ops::CONNECTOR).collect();
+        assert_eq!(con.len(), 1);
+        let link = Link::default();
+        let (out, _) = whiteboard_lines(&p, &link, 10000.0);
+        assert_eq!(out.iter().filter(|l| l["type"] == "card").count(), 2);
+        assert!(!out.iter().any(|l| l["type"] == "arrow"));
+        if let Ok(out) = std::env::var("WS_TEST_BOARD") { p.save(Path::new(&out)).unwrap(); }
     }
 
     #[test]

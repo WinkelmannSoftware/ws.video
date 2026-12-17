@@ -522,6 +522,12 @@ pub fn write_board(p: &Project, video: &std::path::Path, title: &str) -> anyhow:
                 CardLine::Section(t) => { if !md.ends_with("\n\n") { md.push('\n'); } md.push_str(&format!("### {t}\n\n")); section = t.clone(); }
                 CardLine::Task(d, t) => { md.push_str(&format!("- [{}] {t}\n", if *d { "x" } else { " " })); lines.push(serde_json::json!({"type": "task", "text": t, "done": d, "section": section})); }
                 CardLine::Bullet(t) => { md.push_str(&format!("- {t}\n")); lines.push(serde_json::json!({"type": "bullet", "text": t, "section": section})); }
+                CardLine::Image(f) => { md.push_str(&format!("![Bild]({})\n\n", md_path(f))); lines.push(serde_json::json!({"type": "image", "path": f, "section": section})); }
+                CardLine::Video(f) => { md.push_str(&format!("[Video: {}]({})\n\n", file_label(f), md_path(f))); lines.push(serde_json::json!({"type": "video", "path": f, "section": section})); }
+                CardLine::File(f) => { md.push_str(&format!("[Datei: {}]({})\n\n", file_label(f), md_path(f))); lines.push(serde_json::json!({"type": "file", "path": f, "section": section})); }
+                CardLine::Link(u, t) => { md.push_str(&format!("[{}]({u})\n\n", if t.is_empty() { u } else { t })); lines.push(serde_json::json!({"type": "link", "url": u, "title": t, "section": section})); }
+                CardLine::Colors(c) => { md.push_str(&format!("Farben: {}\n\n", c.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(" "))); lines.push(serde_json::json!({"type": "colors", "colors": c, "section": section})); }
+                CardLine::Connect(t) => { md.push_str(&format!("→ verbunden mit „{t}“\n\n")); lines.push(serde_json::json!({"type": "connect", "to": t, "section": section})); }
             }
         }
         js.push(serde_json::json!({"title": k.title, "tags": k.tags, "private": k.private(), "time_s": (c.start * 1000.0).round() / 1000.0, "time": chapter_time(c.start), "duration_s": c.duration, "items": lines, "author": c.wb_author}));
@@ -531,6 +537,57 @@ pub fn write_board(p: &Project, video: &std::path::Path, title: &str) -> anyhow:
     std::fs::write(&jp, serde_json::to_string_pretty(&doc)?)?;
     std::fs::write(video.with_extension("board.md"), md)?;
     Ok(Some(jp))
+}
+
+fn file_label(p: &str) -> String { std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string()) }
+fn md_path(p: &str) -> String { if p.starts_with('/') { format!("file://{}", p.replace(' ', "%20")) } else { p.replace(' ', "%20") } }
+
+/// Kennung der automatisch erzeugten Verbindungslinien zwischen Projektkarten
+pub const CONNECTOR: &str = "@verbindung";
+
+/// Verbindungslinien aus den Zeilen „-> Überschrift“ der Projektkarten neu bestimmen. Ändert das Projekt nur,
+/// wenn sich etwas ändert. Liefert, ob etwas geändert wurde.
+pub fn sync_connections(p: &mut Project) -> bool {
+    use crate::annot::{card_parse, CardLine};
+    let cards: Vec<(String, Clip)> = p.clips.iter().filter(|c| c.wb_card).map(|c| (card_parse(&c.text).title.to_lowercase(), c.clone())).collect();
+    let k = p.height as f64 / 1080.0;
+    let mut want: Vec<Clip> = Vec::new();
+    for (_, a) in &cards {
+        for line in card_parse(&a.text).lines {
+            let CardLine::Connect(t) = line else { continue };
+            let t = t.to_lowercase();
+            // Ziel: Karte mit dieser Überschrift, die zur selben Zeit sichtbar ist
+            let Some((_, b)) = cards.iter().find(|(bt, b)| *bt == t && b.id != a.id && b.start < a.end() && b.end() > a.start) else { continue };
+            let (s, e) = (a.start.max(b.start), a.end().min(b.end()));
+            let ((x0, y0), (x1, y1)) = crate::annot::connector((a.x, a.y, a.w, a.h), (b.x, b.y, b.w, b.h));
+            want.push(Clip {
+                kind: Kind::Arrow, name: format!("Verbindung: {} → {}", card_parse(&a.text).title, card_parse(&b.text).title),
+                wb_icon: CONNECTOR.into(), start: s, duration: (e - s).max(0.1),
+                x: x0.min(x1), y: y0.min(y1), w: (x1 - x0).abs().max(1.0), h: (y1 - y0).abs().max(1.0),
+                arrow_dir: match (x1 >= x0, y1 >= y0) { (true, true) => 0, (true, false) => 1, (false, false) => 2, (false, true) => 3 },
+                arrow_head: true, fill: "#16324a".into(), stroke_w: (4.0 * k).round().max(2.0), ..Default::default()
+            });
+        }
+    }
+    let have: Vec<&Clip> = p.clips.iter().filter(|c| c.wb_icon == CONNECTOR).collect();
+    let same = have.len() == want.len() && have.iter().zip(want.iter()).all(|(h, w)| (h.x, h.y, h.w, h.h, h.start, h.duration, h.arrow_dir) == (w.x, w.y, w.w, w.h, w.start, w.duration, w.arrow_dir));
+    if same { return false; }
+    let old_track = p.clips.iter().find(|c| c.wb_icon == CONNECTOR).map(|c| c.track);
+    p.clips.retain(|c| c.wb_icon != CONNECTOR);
+    if want.is_empty() { prune_tracks(p); return true; }
+    // eigene Spur unter den Karten, damit die Linien hinter ihnen liegen
+    let track = match old_track.filter(|t| p.track(*t).is_some()) {
+        Some(t) => t,
+        None => {
+            let t = p.add_track("Verbindungen");
+            let low = cards.iter().filter_map(|(_, c)| p.track_index(c.track)).min().unwrap_or(0);
+            let tr = p.tracks.pop().unwrap();
+            p.tracks.insert(low, tr);
+            t
+        }
+    };
+    for mut c in want { c.id = p.new_id(); c.track = track; p.clips.push(c); }
+    true
 }
 
 /// Lupe: vergrößerter Ausschnitt des Videos `src` um den Punkt (`fx`, `fy`) der Arbeitsfläche, als runde Kopie

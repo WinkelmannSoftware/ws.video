@@ -56,6 +56,20 @@ Fußzeile beim Schnitt vergrößern.
 [ ] Pfeile ausrichten
 ```
 
+Ab 0.15.0 nimmt eine Karte auch Bilder, Videos, Links, Dateien und Farbmuster auf, und Karten lassen sich zu einem Board verbinden:
+
+```
+# WS.Shop
+Bild: medien/startseite.png
+Video: medien/ablauf.mp4
+Link: Handbuch | https://example.org/handbuch
+Datei: medien/plan.pdf
+Farben: #00c853 #041318 #1e88e5
+-> WS.CRM
+```
+
+`-> Titel` zieht eine gebogene Verbindungslinie zur Karte mit diesem Titel (eigene Spur „Verbindungen“, wird automatisch nachgeführt). Im Editor fügt der Knopf „Bild, Video oder Datei zur Karte …“ eine Datei ein und übernimmt sie in den Projektordner; bei der Aufnahme gibt es dafür eigene Knöpfe im Kartenfeld. Bilder und Videos erscheinen als Vorschau in der Karte.
+
 Karten mit `@Privat` sind nur für den Schnitt und fehlen im fertigen Video. Beim Export entstehen auf Wunsch `.board.json` und `.board.md` mit allen Karten und Aufgaben (für WS Productivity).
 
 ## Aufbau

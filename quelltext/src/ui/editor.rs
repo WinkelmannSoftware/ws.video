@@ -85,6 +85,9 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(app: &Rc<App>, project: Project, path: PathBuf) -> anyhow::Result<Rc<Editor>> {
+        if let Some(d) = path.parent() { crate::annot::set_card_base(d); }
+        let mut project = project;
+        for c in project.clips.iter_mut() { crate::annot::fit_text_height(c); }
         let engine = Engine::new(&project)?;
         let root = vbox(0);
         root.add_css_class("ws-root");
@@ -832,6 +835,7 @@ impl Editor {
             let mut st = self.st.borrow_mut();
             st.dirty = true;
             for c in st.project.clips.iter_mut() { crate::annot::fit_text_height(c); }
+            crate::ops::sync_connections(&mut st.project);
             let ids: HashSet<u64> = st.project.clips.iter().map(|c| c.id).collect();
             st.sel.retain(|id| ids.contains(id));
             let d = st.project.duration();

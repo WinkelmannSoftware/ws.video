@@ -768,6 +768,22 @@ pub fn run(args: &[String]) -> i32 {
         let b_note = gtk::Button::with_label("Notiz");
         row.append(&b_task); row.append(&b_sec); row.append(&b_note);
         bx.append(&row);
+        // weitere Bausteine: der Eintrag ist Pfad, Adresse, Farben oder die Überschrift der Zielkarte
+        let row_b = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let b_img = gtk::Button::with_label("Bild");
+        let b_vid = gtk::Button::with_label("Video");
+        let b_link = gtk::Button::with_label("Link");
+        let b_file = gtk::Button::with_label("Datei");
+        let b_col = gtk::Button::with_label("Farben");
+        let b_con = gtk::Button::with_label("→ Karte");
+        b_img.set_tooltip_text(Some("Eintrag = Pfad zu einem Bild"));
+        b_vid.set_tooltip_text(Some("Eintrag = Pfad zu einem Video"));
+        b_link.set_tooltip_text(Some("Eintrag = Adresse, optional „Titel | https://…“"));
+        b_file.set_tooltip_text(Some("Eintrag = Pfad zu einer Datei (PDF, Dokument …)"));
+        b_col.set_tooltip_text(Some("Eintrag = Farben, z. B. #00c853 #041318"));
+        b_con.set_tooltip_text(Some("Eintrag = Überschrift der Karte, zu der eine Linie gezogen wird"));
+        for b in [&b_img, &b_vid, &b_link, &b_file, &b_col, &b_con] { row_b.append(b); }
+        bx.append(&row_b);
         let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let b_new = gtk::Button::with_label("+ Neue Projektkarte");
         b_new.add_css_class("wb-primary");
@@ -865,7 +881,11 @@ pub fn run(args: &[String]) -> i32 {
             Rc::new(move |kind: &str| {
                 let t = e_new.text().trim().to_string();
                 if t.is_empty() { return; }
-                ce.borrow_mut().lines.push(match kind { "sec" => format!("## {t}"), "note" => t, _ => format!("[ ] {t}") });
+                ce.borrow_mut().lines.push(match kind {
+                    "sec" => format!("## {t}"), "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
+                    "link" => format!("Link: {t}"), "file" => format!("Datei: {t}"), "col" => format!("Farben: {t}"), "con" => format!("-> {t}"),
+                    _ => format!("[ ] {t}"),
+                });
                 e_new.set_text("");
                 publish();
                 if let Some(f) = rebuild.borrow().clone() { f(); }
@@ -875,6 +895,10 @@ pub fn run(args: &[String]) -> i32 {
         { let a = add_line.clone(); b_task.connect_clicked(move |_| a("task")); }
         { let a = add_line.clone(); b_sec.connect_clicked(move |_| a("sec")); }
         { let a = add_line.clone(); b_note.connect_clicked(move |_| a("note")); }
+        for (b, k) in [(&b_img, "img"), (&b_vid, "vid"), (&b_link, "link"), (&b_file, "file"), (&b_col, "col"), (&b_con, "con")] {
+            let a = add_line.clone();
+            b.connect_clicked(move |_| a(k));
+        }
         { let (ce, publish) = (ce.clone(), publish.clone()); e_title.connect_activate(move |e| { ce.borrow_mut().title = e.text().to_string(); publish(); }); }
         { let (ce, publish) = (ce.clone(), publish.clone()); cb_priv.connect_toggled(move |cb| { ce.borrow_mut().private = cb.is_active(); publish(); }); }
         {
@@ -973,6 +997,19 @@ pub fn run(args: &[String]) -> i32 {
         area.set_draw_func(move |_, cr, w, h| {
             let Some(b) = bd.upgrade() else { return };
             let (w, h) = (w as f64, h as f64);
+            // Verbindungen zwischen Karten zuerst, damit sie hinter den Karten liegen
+            {
+                let objs = b.objects.borrow();
+                let cards: Vec<(String, [f64; 4], String)> = objs.iter().filter(|o| fs(&o.1, "type") == "card").filter_map(|o| f4(&o.1, "rect").map(|r| (crate::annot::card_parse(&fs(&o.1, "text")).title.to_lowercase(), r, fs(&o.1, "text")))).collect();
+                for (_, r, text) in &cards {
+                    for l in crate::annot::card_parse(text).lines {
+                        let crate::annot::CardLine::Connect(t) = l else { continue };
+                        let Some((_, r2, _)) = cards.iter().find(|c| c.0 == t.to_lowercase()) else { continue };
+                        let (a, bb) = crate::annot::connector((r[0] * w, r[1] * h, r[2] * w, r[3] * h), (r2[0] * w, r2[1] * h, r2[2] * w, r2[3] * h));
+                        crate::annot::draw_connector(cr, a, bb, (h * 0.0028).max(2.0));
+                    }
+                }
+            }
             for (_, st) in b.objects.borrow().iter() { draw_object(cr, st, w, h); }
             if let Some(p) = b.preview.borrow().as_ref() { draw_object(cr, p, w, h); }
             if b.drawing.get() {

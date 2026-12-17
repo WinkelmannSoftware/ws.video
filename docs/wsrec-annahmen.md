@@ -112,3 +112,5 @@ Zusätzliche, freiwillige Felder in `whiteboard.v1.jsonl`, die WS.Video liest un
 `{"op":"add","id":"w8","type":"card","rect":[0.05,0.1,0.24,0.3],"size":0.02,"color":"#00c853","text":"@Schulung\n# Titel\nNotiz\n## Aufgaben\n[x] erledigt\n[ ] offen"}`
 
 `text` im Kartenformat: `# Überschrift`, `@Kennzeichnung` (`@Privat` = nicht im fertigen Video), freie Zeile = Notiz, `## Abschnitt`, `[ ]`/`[x]` Aufgabe, `- Punkt`. Abhaken während der Aufnahme schreibt `update` mit neuem `text`. `size` ist die Grundschrift als Anteil der Monitorhöhe, `color` der Streifen oben.
+
+Ab 0.15.0 zusätzlich: `Bild: pfad`, `Video: pfad`, `Datei: pfad` (Pfad relativ zum Ordner `ws-video/` des Pakets, sonst zum Paket selbst, oder absolut), `Link: Titel | https://…`, `Farben: #rrggbb #rrggbb …`, `-> Titel einer anderen Karte` (Verbindungslinie). Dieselben Einträge stehen in `.board.json` (Felder `images`, `videos`, `files`, `links`, `colors`, `connects`) und `.board.md`.

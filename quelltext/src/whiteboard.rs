@@ -176,6 +176,8 @@ pub struct Opts {
     pub width: usize,
     pub fade: f64,
     pub draw: bool,
+    /// Vorsatz der Kennungen, damit mehrere Zeichenebenen (je Monitor) sich nicht überschneiden
+    pub prefix: String,
 }
 
 impl Opts {
@@ -184,6 +186,7 @@ impl Opts {
             format!("monitor={}", self.monitor), format!("seite={}", if self.right { "rechts" } else { "links" }),
             format!("oben={}", self.top), format!("farbe={}", self.color), format!("staerke={}", self.width),
             format!("ausblenden={}", self.fade), format!("zeichnen={}", if self.draw { 1 } else { 0 }),
+            format!("praefix={}", self.prefix),
         ]
     }
     pub fn from_args(args: &[String]) -> Opts {
@@ -196,6 +199,7 @@ impl Opts {
             width: get("staerke").parse().unwrap_or(2).min(WIDTHS.len() - 1),
             fade: get("ausblenden").parse().unwrap_or(0.0),
             draw: get("zeichnen") == "1",
+            prefix: get("praefix").chars().filter(|c| c.is_ascii_alphanumeric()).collect(),
         }
     }
 }
@@ -506,7 +510,7 @@ fn now_ms() -> i64 { glib::monotonic_time() / 1000 }
 
 impl Board {
     fn size(&self) -> (f64, f64) { (self.area.width().max(1) as f64, self.area.height().max(1) as f64) }
-    fn new_id(&self) -> String { let n = self.next.get(); self.next.set(n + 1); format!("w{n}") }
+    fn new_id(&self) -> String { let n = self.next.get(); self.next.set(n + 1); format!("{}w{n}", self.opts.borrow().prefix) }
     fn width(&self) -> f64 { WIDTHS[self.opts.borrow().width.min(WIDTHS.len() - 1)].0 }
     fn color(&self) -> String { self.opts.borrow().color.clone() }
     fn monitor(&self) -> String { self.opts.borrow().monitor.clone() }
@@ -1755,7 +1759,7 @@ mod tests {
     use super::*;
     #[test]
     fn optionen_hin_und_zurueck() {
-        let o = Opts { monitor: "DP-1".into(), right: true, top: 222, color: "#00e676".into(), width: 2, fade: 5.0, draw: true };
+        let o = Opts { monitor: "DP-1".into(), right: true, top: 222, color: "#00e676".into(), width: 2, fade: 5.0, draw: true, prefix: "b".into() };
         let b = Opts::from_args(&o.to_args());
         assert_eq!((b.monitor.as_str(), b.right, b.top, b.color.as_str(), b.width, b.fade, b.draw), ("DP-1", true, 222, "#00e676", 2, 5.0, true));
     }

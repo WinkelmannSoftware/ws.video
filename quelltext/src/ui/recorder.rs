@@ -251,7 +251,8 @@ pub struct RecorderUi {
     cb_wb: gtk::CheckButton,
     cb_guide: gtk::CheckButton,
     dd_fade: gtk::DropDown,
-    wb: RefCell<Option<WbProc>>,
+    /// je gefilmtem Monitor eine Zeichenebene
+    wb: RefCell<Vec<WbProc>>,
 }
 
 /// Laufende Zeichenebene (eigener Prozess, siehe whiteboard.rs)
@@ -383,7 +384,7 @@ impl RecorderUi {
         // Whiteboard und Schritt-Anleitung
         let wbrow = hbox(16);
         let cb_wb = gtk::CheckButton::with_label("Whiteboard: während der Aufnahme auf dem Bildschirm zeichnen");
-        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Die Markierungen werden nicht ins Video gebrannt, sondern als eigene Spuren gespeichert und lassen sich im Editor korrigieren. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel)."));
+        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Die Markierungen werden nicht ins Video gebrannt, sondern als eigene Spuren gespeichert und lassen sich im Editor korrigieren. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
         wbrow.append(&cb_wb);
         let dd_fade = gtk::DropDown::from_strings(&["Markierungen bleiben", "nach 3 s ausblenden", "nach 5 s ausblenden", "nach 10 s ausblenden"]);
         dd_fade.set_tooltip_text(Some("Ob Markierungen stehen bleiben, bis du sie löschst, oder nach einigen Sekunden von selbst verschwinden"));
@@ -421,7 +422,7 @@ impl RecorderUi {
             source: RefCell::new(None), source2: RefCell::new(None), cb_follow, follow_box, mon_row, screen2_label, dd_mon1, dd_mon2, mon_names: RefCell::new(vec![]),
             previews: RefCell::new(Previews::default()), recording: RefCell::new(None), bar: RefCell::new(None),
             busy: Cell::new(false), loading: Cell::new(true), last_opts: RefCell::new(None),
-            cb_wb, cb_guide, dd_fade, wb: RefCell::new(None),
+            cb_wb, cb_guide, dd_fade, wb: RefCell::new(Vec::new()),
         });
 
         // Einstellungen laden
@@ -1040,7 +1041,18 @@ impl RecorderUi {
                 let screen = opts.screen;
                 *self.last_opts.borrow_mut() = Some(opts);
                 *self.recording.borrow_mut() = Some(r);
-                if screen && self.cb_wb.is_active() { self.start_whiteboard(&dir, &mon_names.0); }
+                if screen && self.cb_wb.is_active() {
+                    // Zeichenebene nur auf den gefilmten Monitoren. Sind sie nicht zugeordnet,
+                    // alle außer dem, auf dem WS.Video läuft (höchstens zwei)
+                    let mut mons: Vec<String> = [&mon_names.0, &mon_names.1].iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
+                    if mons.is_empty() {
+                        let own = hypr::focused_monitor().unwrap_or_default();
+                        mons = self.mon_names.borrow().iter().filter(|n| **n != own).take(2).cloned().collect();
+                        if mons.is_empty() { mons.push(own); }
+                    }
+                    mons.dedup();
+                    for (i, m) in mons.iter().enumerate() { self.start_whiteboard(&dir, m, if i == 0 { "" } else { "b" }); }
+                }
             }
             None => {
                 if let Some(bar) = self.bar.borrow_mut().take() { bar.window.destroy(); }
@@ -1178,7 +1190,7 @@ impl RecorderUi {
 
 impl RecorderUi {
     /// Zeichenebene starten (eigener Prozess mit gtk4-layer-shell)
-    fn start_whiteboard(self: &Rc<Self>, dir: &std::path::Path, monitor: &str) {
+    fn start_whiteboard(self: &Rc<Self>, dir: &std::path::Path, monitor: &str, prefix: &str) {
         let set_hint = |t: &str| { if let Some(b) = self.bar.borrow().as_ref() { b.hint.set_text(t); } };
         let Some(lib) = crate::whiteboard::library() else {
             set_hint("Whiteboard nicht verfügbar: Bitte das Paket gtk4-layer-shell installieren.");
@@ -1192,7 +1204,7 @@ impl RecorderUi {
         let opts = {
             let Some(app) = self.app.upgrade() else { return };
             let s = app.settings.borrow();
-            crate::whiteboard::Opts { monitor, right: s.wb_right, top: s.wb_top, color: s.wb_color.clone(), width: s.wb_width as usize, fade: FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0), draw: false }
+            crate::whiteboard::Opts { monitor, right: s.wb_right, top: s.wb_top, color: s.wb_color.clone(), width: s.wb_width as usize, fade: FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0), draw: false, prefix: prefix.to_string() }
         };
         let preload = match std::env::var("LD_PRELOAD") { Ok(p) if !p.is_empty() => format!("{}:{p}", lib.display()), _ => lib.display().to_string() };
         let exe = std::env::current_exe().unwrap_or_else(|_| "ws-video".into());
@@ -1216,14 +1228,14 @@ impl RecorderUi {
             });
         }
         let file = dir.join("whiteboard.v1.jsonl");
-        *self.wb.borrow_mut() = Some(WbProc { child, stdin, rx, file, last_t: 0.0, count: 0 });
+        self.wb.borrow_mut().push(WbProc { child, stdin, rx, file, last_t: 0.0, count: 0 });
         set_hint("Whiteboard bereit: Stift in der Leiste oder „ws-video --whiteboard“ schaltet das Zeichnen ein.");
     }
 
     /// Befehl an die Zeichenebene (z. B. „zeichnen“ zum Umschalten)
     pub fn whiteboard_command(&self, cmd: &str) {
         use std::io::Write;
-        if let Some(w) = self.wb.borrow_mut().as_mut() {
+        for w in self.wb.borrow_mut().iter_mut() {
             if let Some(i) = w.stdin.as_mut() { let _ = writeln!(i, "{cmd}"); let _ = i.flush(); }
         }
     }
@@ -1232,9 +1244,9 @@ impl RecorderUi {
     /// Liefert eine Meldung für die Steuerleiste, falls es eine gibt.
     fn pump_whiteboard(&self, screen_time: Option<f64>) -> Option<String> {
         let mut wb = self.wb.borrow_mut();
-        let w = wb.as_mut()?;
-        if let Some(t) = screen_time { if t > w.last_t { w.last_t = t; } }
         let mut msg = None;
+        for w in wb.iter_mut() {
+        if let Some(t) = screen_time { if t > w.last_t { w.last_t = t; } }
         let mut out = String::new();
         while let Ok(l) = w.rx.try_recv() {
             let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&l) else { continue };
@@ -1269,16 +1281,19 @@ impl RecorderUi {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&w.file) { let _ = f.write_all(out.as_bytes()); }
         }
+        }
         msg
     }
 
     /// Zeichenebene beenden; letzte Zeilen mit der Zeit `t` übernehmen
     fn stop_whiteboard(&self, t: Option<f64>) {
-        if self.wb.borrow().is_none() { return; }
+        if self.wb.borrow().is_empty() { return; }
         self.whiteboard_command("ende");
         std::thread::sleep(std::time::Duration::from_millis(150));
         let _ = self.pump_whiteboard(t);
-        let Some(mut w) = self.wb.borrow_mut().take() else { return };
+        let procs: Vec<WbProc> = self.wb.borrow_mut().drain(..).collect();
+        let mut written = None;
+        for mut w in procs {
         drop(w.stdin.take());
         for _ in 0..10 {
             if matches!(w.child.try_wait(), Ok(Some(_))) { break; }
@@ -1286,9 +1301,9 @@ impl RecorderUi {
         }
         let _ = w.child.kill();
         let _ = w.child.wait();
-        if w.count > 0 {
-            if let Some(dir) = w.file.parent() { let _ = crate::wsrec::write_own_manifest(dir); }
+        if w.count > 0 { written = w.file.parent().map(|d| d.to_path_buf()); }
         }
+        if let Some(dir) = written { let _ = crate::wsrec::write_own_manifest(&dir); }
     }
 }
 

@@ -52,6 +52,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Whiteboard im Editor nachbearbeiten ab 0.20.0
+
+- **Dieselben Werkzeuge wie bei der Aufnahme.** Doppelklick auf einen Whiteboard-Abschnitt in der Vorschau (oder rechts „Whiteboard bearbeiten“) legt die Zeichenfläche mit der senkrechten Leiste über die Vorschau. Gezeigt wird, was am Abspielkopf zu sehen ist.
+- **Alles wie beim Zeichnen:** Elemente wählen (auch mehrere), verschieben, an den Griffen größer oder kleiner ziehen, Text per Doppelklick ändern (Strg+A markiert alles), Kartenzeilen bearbeiten, Bausteine in Karten ziehen, füllen, Farbe und Strichstärke, duplizieren, löschen. Neu gezeichnete Elemente erscheinen am Abspielkopf.
+- **Rückgängig** (Strg+Z/Y) läuft über den Verlauf des Editors. **Esc** hebt erst die Auswahl auf und beendet dann; ebenso der rote Knopf oben in der Leiste. Abspielen beendet die Bearbeitung ebenfalls.
+- Behoben: Auf der Zeichenfläche zog ein Element manchmal eine dünne Linie vom vorherigen her (z. B. von einer Projektkarte zu einer Nummer).
+
 ### Whiteboard als eigene Ebene ab 0.19.0
 
 - **Im Editor eigene Spur „Whiteboard“.** Je Abschnitt ein Clip „Whiteboard: Abschnitt n“. Jedes Element erscheint zu dem Zeitpunkt, an dem du es gezeichnet hast, und bleibt bis zum Ende des Abschnitts stehen. Erst beim Export wird alles zu einem Video zusammengesetzt.

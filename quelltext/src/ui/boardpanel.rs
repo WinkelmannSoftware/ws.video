@@ -35,10 +35,22 @@ impl BoardPanel {
         let root = vbox(6);
         root.set_margin_top(10);
         root.append(&label("Whiteboard-Elemente", "ws-h"));
-        let hint = label("Jedes Element erscheint zu seiner Zeit und bleibt bis zum Ende des Abschnitts. Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Doppelklick ändert den Text, Entf löscht es.", "ws-dim ws-small");
+        let hint = label("Jedes Element erscheint zu seiner Zeit und bleibt bis zum Ende des Abschnitts. Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Entf löscht es. Doppelklick öffnet die Werkzeuge der Aufnahme: Text tippen, Karten bearbeiten, Größe ändern, Neues zeichnen.", "ws-dim ws-small");
         hint.set_wrap(true);
         hint.set_xalign(0.0);
         root.append(&hint);
+        let open = gtk::Button::with_label("Whiteboard bearbeiten");
+        open.add_css_class("ws-primary");
+        open.set_tooltip_text(Some("Dieselbe Zeichenfläche und Leiste wie bei der Aufnahme über der Vorschau (auch per Doppelklick). Esc beendet."));
+        {
+            let w = Rc::downgrade(ed);
+            open.connect_clicked(move |_| {
+                let Some(e) = w.upgrade() else { return };
+                let (clip, item) = { let st = e.st.borrow(); (st.sel.first().copied(), st.board_item.clone()) };
+                if let Some(clip) = clip { super::wbedit::enter(&e, clip, item); }
+            });
+        }
+        root.append(&open);
         let list = vbox(2);
         root.append(&list);
 
@@ -178,12 +190,4 @@ impl BoardPanel {
         }
     }
 
-    /// Schreibmarke in den Text des ausgewählten Elements (Doppelklick in der Vorschau)
-    pub fn focus_text(&self) {
-        if self.text_row.is_visible() && self.text.grab_focus() {
-            // alles markieren: gleich lostippen ersetzt den Text
-            let b = self.text.buffer();
-            b.select_range(&b.start_iter(), &b.end_iter());
-        }
-    }
 }

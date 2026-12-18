@@ -813,7 +813,6 @@ impl Props {
     }
 
     /// Schreibmarke in das Textelement des Whiteboard-Abschnitts
-    pub fn focus_board_text(&self) { self.board.focus_text(); }
 
     pub fn focus_text(&self) {
         self.text.grab_focus();

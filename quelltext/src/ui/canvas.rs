@@ -205,6 +205,8 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
         let Some(c) = st.project.clip(*id) else { continue };
         if !c.is_visual() || t < c.start - 1e-6 || t > c.end() + 1e-6 { continue; }
         if c.kind == Kind::Board {
+            // wird gerade auf der Zeichenfläche bearbeitet: die zeigt die Auswahl selbst
+            if crate::annot::board_editing() == Some(c.id) { continue; }
             // Whiteboard-Abschnitt: Rahmen um das gewählte Element (beim Ziehen an der neuen Stelle),
             // die übrigen sichtbaren Elemente dünn gestrichelt
             let dragging = st.canvas_drag.as_ref().map(|d| d.mode == Mode::Item && d.moved).unwrap_or(false);
@@ -364,9 +366,13 @@ pub fn setup(ed: &Rc<Editor>) {
             let double = button == 1 && now.wrapping_sub(lt) < 450 && (x - lx).abs() < 6.0 && (y - ly).abs() < 6.0;
             if std::env::var_os("WS_DEBUG").is_some() { eprintln!("Druck: Taste {button} Zeit {now} zuletzt {lt} Ort {x:.0},{y:.0} doppelt {double}"); }
             last_press.set(if double { (0, -100.0, -100.0) } else { (now, x, y) });
-            if double && e.selected_clip().map(|c| c.kind == Kind::Board).unwrap_or(false) && e.st.borrow().board_item.is_some() {
-                let p = e.props.borrow().clone();
-                if let Some(p) = p { glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || p.focus_board_text()); }
+            if double && e.selected_clip().map(|c| c.kind == Kind::Board).unwrap_or(false) {
+                // Doppelklick auf einen Whiteboard-Abschnitt: mit den Werkzeugen der Aufnahme bearbeiten
+                let (clip, item) = { let st = e.st.borrow(); (st.sel.first().copied(), st.board_item.clone()) };
+                if let Some(clip) = clip {
+                    let w = Rc::downgrade(&e);
+                    glib::idle_add_local_once(move || { if let Some(e) = w.upgrade() { super::wbedit::enter(&e, clip, item); } });
+                }
                 return;
             }
             if double && e.selected_clip().map(|c| c.kind == Kind::Text).unwrap_or(false) {

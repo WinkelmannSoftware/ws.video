@@ -681,6 +681,8 @@ impl Builder {
                 ("bild".to_string(), Geo::Padded(r.pad), ges::TrackType::VIDEO, 0.0)
             }
             Kind::Board => {
+                // wird gerade über der Vorschau bearbeitet: dort zeichnet die Zeichenfläche selbst
+                if annot::board_editing() == Some(c.id) { return None; }
                 // alle Elemente eines Abschnitts in einem Clip; `wsimage` blendet sie zu ihrer Zeit ein
                 image = Some(annot::board_desc(c));
                 ("bild".to_string(), Geo::Padded(0.0), ges::TrackType::VIDEO, 0.0)

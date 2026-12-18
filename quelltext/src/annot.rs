@@ -952,6 +952,20 @@ pub fn board_item(st: &serde_json::Value, bw: f64, bh: f64) -> Option<(String, [
 /// Zeit im Clip (wie sie `wsimage` sieht), ab der ein Element zu sehen ist
 pub fn board_item_time(c: &Clip, it: &crate::model::BoardItem) -> f64 { (it.t - c.inpoint).max(0.0) }
 
+thread_local! {
+    /// Whiteboard-Abschnitt, der gerade im Editor bearbeitet wird (0 = keiner)
+    static BOARD_EDITING: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+pub fn set_board_editing(id: Option<u64>) { BOARD_EDITING.with(|b| b.set(id.unwrap_or(0))); }
+pub fn board_editing() -> Option<u64> { let v = BOARD_EDITING.with(|b| b.get()); (v != 0).then_some(v) }
+
+/// Elemente, die zur Zeit `t_local` (Sekunden ab Clipbeginn) zu sehen sind, in Zeichenreihenfolge
+pub fn board_visible(c: &Clip, t_local: f64) -> Vec<(String, serde_json::Value)> {
+    let mut items: Vec<&crate::model::BoardItem> = c.board.iter().filter(|i| !i.off && board_item_time(c, i) <= t_local + 1e-4).collect();
+    items.sort_by(|a, b| a.t.total_cmp(&b.t));
+    items.into_iter().map(|i| (i.id.clone(), i.state.clone())).collect()
+}
+
 /// Beschreibung für `wsimage`: "board:" und je Element "t,x,y,b,h,pfad" (x..h als Anteil des Clip-Rechtecks),
 /// nach der Zeit sortiert. Ein Element bleibt ab seiner Zeit bis zum Ende des Clips zu sehen.
 pub fn board_desc(c: &Clip) -> String {

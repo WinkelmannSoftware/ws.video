@@ -164,6 +164,12 @@ pub struct Editor {
     last_autosave: Cell<std::time::Instant>,
     media_sig: RefCell<String>,
     updating_scroll: Cell<bool>,
+    /// Vorschau mit Platz für die Zeichenfläche des Whiteboards
+    pub canvas_overlay: gtk::Overlay,
+    /// laufende Bearbeitung eines Whiteboard-Abschnitts
+    pub wb: RefCell<Option<super::wbedit::Session>>,
+    /// Änderung kommt gerade von der Zeichenfläche (dann nicht neu laden)
+    pub wb_applying: Cell<bool>,
 }
 
 impl Editor {
@@ -527,7 +533,11 @@ impl Editor {
         canvas_area.set_vexpand(true);
         canvas_area.set_focusable(true);
         let center = vbox(0);
-        center.append(&canvas_area);
+        let canvas_overlay = gtk::Overlay::new();
+        canvas_overlay.set_hexpand(true);
+        canvas_overlay.set_vexpand(true);
+        canvas_overlay.set_child(Some(&canvas_area));
+        center.append(&canvas_overlay);
         // Abspielleiste
         let transport = hbox(6);
         transport.add_css_class("ws-bottombar");
@@ -716,6 +726,9 @@ impl Editor {
             last_autosave: Cell::new(std::time::Instant::now()),
             media_sig: RefCell::new(String::new()),
             updating_scroll: Cell::new(false),
+            canvas_overlay,
+            wb: RefCell::new(None),
+            wb_applying: Cell::new(false),
         });
 
         let p = props::Props::new(&ed);
@@ -874,6 +887,8 @@ impl Editor {
 
     pub fn window(&self) -> Option<gtk::ApplicationWindow> { self.app.upgrade().map(|a| a.window.clone()) }
 
+    pub fn hide_note(&self) { self.note_rev.set_reveal_child(false); }
+
     pub fn show_note(&self, text: &str) {
         self.note.set_text(text);
         self.note_rev.set_reveal_child(true);
@@ -931,7 +946,7 @@ impl Editor {
         self.timeline.queue_draw();
     }
 
-    fn sync_engine(&self) {
+    pub(crate) fn sync_engine(&self) {
         // Neue Medien zuerst laden, solange nichts ausgeliehen ist: GES lässt dabei die Hauptschleife laufen.
         let t0 = std::time::Instant::now();
         let uris = { let st = self.st.borrow(); crate::engine::project_uris(&st.project) };
@@ -965,6 +980,8 @@ impl Editor {
         self.refresh_props();
         self.update_time();
         timeline::update_scrollbar(self);
+        // Änderung von außen (Liste, Rückgängig): Zeichenfläche auf den Stand bringen
+        if !self.wb_applying.get() { super::wbedit::reload(self); }
     }
 
     pub fn refresh_props(&self) {
@@ -1038,6 +1055,7 @@ impl Editor {
             self.st.borrow_mut().playhead = pos;
             self.refresh_props();
         } else {
+            super::wbedit::leave(self);
             let ph = self.st.borrow().playhead;
             let mut e = self.engine.borrow_mut();
             if (e.position() - ph).abs() > 0.02 { e.seek(ph); }
@@ -1060,6 +1078,7 @@ impl Editor {
         self.timeline.queue_draw();
         self.update_time();
         if !self.engine.borrow().is_playing() { self.refresh_props(); }
+        super::wbedit::reload(self);
     }
 
     pub fn step(&self, frames: i32) {
@@ -1424,6 +1443,7 @@ impl Editor {
 
     /// Element eines Whiteboard-Abschnitts auswählen (der Clip ist schon ausgewählt)
     pub fn select_board_item(&self, item: Option<String>) {
+        super::wbedit::select(self, item.clone());
         self.st.borrow_mut().board_item = item;
         self.canvas.queue_draw();
         self.refresh_props();
@@ -1886,6 +1906,8 @@ impl Editor {
     }
 
     fn key_pressed(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        // Whiteboard wird bearbeitet: alle Tasten gehören der Zeichenfläche
+        if super::wbedit::active(self).is_some() { return false; }
         // in Eingabefeldern gelten die normalen Tasten
         if std::env::var_os("WS_DEBUG").is_some() { eprintln!("Taste {:?}, Fokus {:?}", key.name(), self.window().and_then(|w| gtk::prelude::GtkWindowExt::focus(&w)).map(|w| w.type_().name().to_string())); }
         if let Some(w) = self.window().and_then(|w| gtk::prelude::GtkWindowExt::focus(&w)) {

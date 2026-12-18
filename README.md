@@ -52,6 +52,17 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Whiteboard ab 0.18.0
+
+- **Was du zeichnest, ist im Video zu sehen.** Hyprland kann eine Ebene nur vom Mitfilmen ausnehmen, indem es sie im Bild schwarz übermalt; die Zeichenebene bedeckt den ganzen Monitor, deshalb waren Aufnahmen und Bildschirmfotos bis 0.17.0 schwarz, solange Zeichnen an war. Die Ebene heißt jetzt `ws-video-tafel` und hat keine solche Regel mehr.
+- **Tastatur:** Im Zeichenmodus bekommt die Zeichenfläche alle Tasten: Esc (Eingabe abbrechen, Auswahl aufheben, dann Zeichnen aus), Strg+Z/Y, Strg+D, Entf, Pfeiltasten, Buchstaben für die Werkzeuge.
+- **Text** wird direkt auf der Fläche getippt, beim Tippen dunkelgrau hinterlegt. Enter = fertig, Umschalt+Enter = neue Zeile, Strg+V fügt ein.
+- **Felder neben der Leiste** statt Aufklapp-Menüs: Farbe, Strichstärke, Neonstift (Neongrün, Neongelb, Neonrot, Neonblau, Neongrau), Symbole, Bausteine.
+- **Bausteine** (Projektkarte, Überschrift, Notiz, To-do, Bild, Video, Link, Datei, Farben, Verbindung) aus dem Feld in eine Karte ziehen, eine grüne Linie zeigt die Einfügestelle; auf freier Fläche entsteht eine neue Karte. Klick auf einen Baustein fügt ihn in die gewählte Karte ein. Danach wird gleich in der Karte getippt; bei To-dos legt Enter die nächste Aufgabe an. Doppelklick (Auswählen) bearbeitet eine Zeile, Klick aufs Kästchen hakt ab.
+- **Symbole** aus dem Feld auf die Fläche ziehen oder anklicken und dann auf die Fläche klicken.
+- **Neuer Abschnitt** (Knopf unter den Bausteinen): Die Tafel wird geleert, im Editor steht an dieser Stelle eine Kapitelmarke „Abschnitt 2“, „Abschnitt 3“ …
+- Die Leiste nimmt keine Tastatur mehr an; „Privat“ für Karten entfällt bei der Aufnahme, weil alles im Bild ist.
+
 ### Bedienung wie im Visionboard ab 0.17.0
 
 - **Auswählen** (Pfeil, Taste V): Klick wählt ein Teil, Umschalt+Klick nimmt weitere dazu, ein Rahmen auf freier Fläche wählt alles, was er berührt. Gewählte Teile haben einen grün gestrichelten Rahmen und Griffe.

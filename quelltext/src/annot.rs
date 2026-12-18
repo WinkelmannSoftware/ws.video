@@ -210,6 +210,21 @@ pub struct Card {
     pub title: String,
     pub tags: Vec<String>,
     pub lines: Vec<CardLine>,
+    /// Nummer des Eintrags (nicht leere Zeile ohne `@`) je Zeile in `lines`, für Klicks in die Karte
+    pub src: Vec<usize>,
+    /// Nummer des Eintrags der Überschrift
+    pub title_src: Option<usize>,
+}
+
+/// Lage einer Zeile in der gezeichneten Karte (Pixel ab oben links der Karte)
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardRow {
+    /// Eintrag (siehe `Card::src`)
+    pub item: usize,
+    pub y0: f64,
+    pub y1: f64,
+    /// Kästchen einer Aufgabe: x, y, Seitenlänge
+    pub check: Option<[f64; 3]>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -229,12 +244,15 @@ fn prefixed<'a>(l: &'a str, keys: &[&str]) -> Option<&'a str> {
 
 pub fn card_parse(text: &str) -> Card {
     let mut c = Card::default();
+    let mut item = 0usize;
     for raw in text.lines() {
         let l = raw.trim();
         if l.is_empty() { continue; }
+        if let Some(t) = l.strip_prefix('@') { c.tags.extend(t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty())); continue; }
+        let n0 = c.lines.len();
+        let had_title = !c.title.is_empty();
         if let Some(t) = l.strip_prefix("## ") { c.lines.push(CardLine::Section(t.trim().into())); }
         else if let Some(t) = l.strip_prefix("# ") { if c.title.is_empty() { c.title = t.trim().into(); } else { c.lines.push(CardLine::Section(t.trim().into())); } }
-        else if let Some(t) = l.strip_prefix('@') { c.tags.extend(t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty())); }
         else if let Some(t) = l.strip_prefix("[x]").or_else(|| l.strip_prefix("[X]")) { c.lines.push(CardLine::Task(true, t.trim().into())); }
         else if let Some(t) = l.strip_prefix("[ ]").or_else(|| l.strip_prefix("[]")) { c.lines.push(CardLine::Task(false, t.trim().into())); }
         else if let Some(t) = l.strip_prefix("- ") { c.lines.push(CardLine::Bullet(t.trim().into())); }
@@ -251,6 +269,8 @@ pub fn card_parse(text: &str) -> Card {
         }
         else if let Some(t) = l.strip_prefix("->").or_else(|| l.strip_prefix("→")) { c.lines.push(CardLine::Connect(t.trim().into())); }
         else { c.lines.push(CardLine::Note(l.into())); }
+        if c.lines.len() > n0 { c.src.push(item); } else if !had_title && !c.title.is_empty() { c.title_src = Some(item); }
+        item += 1;
     }
     c
 }
@@ -262,6 +282,20 @@ impl Card {
 /// Karte zeichnen: links oben (x, y), Breite w, Grundschrift `base` (Pixel). `time` erscheint als Uhr-Chip.
 /// Liefert die Höhe. Mit `draw = false` wird nur gemessen.
 pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: f64, time: &str, accent: (f64, f64, f64), draw: bool) -> f64 {
+    draw_card_rows(cr, text, x, y, w, base, time, accent, draw, None)
+}
+
+/// Zeilen einer Karte ausmessen (für Klicks: Aufgabe abhaken, Zeile bearbeiten, Einfügestelle)
+pub fn card_rows(text: &str, w: f64, base: f64) -> (Vec<CardRow>, f64) {
+    let mut rows = Vec::new();
+    let Ok(surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4) else { return (rows, base * 6.0) };
+    let Ok(cr) = cairo::Context::new(&surf) else { return (rows, base * 6.0) };
+    let h = draw_card_rows(&cr, text, 0.0, 0.0, w, base, "", (0.0, 0.0, 0.0), false, Some(&mut rows));
+    (rows, h)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_card_rows(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: f64, time: &str, accent: (f64, f64, f64), draw: bool, mut rows: Option<&mut Vec<CardRow>>) -> f64 {
     let card = card_parse(text);
     let pad = base * 1.1;
     let inner = (w - pad * 2.0).max(10.0);
@@ -297,11 +331,14 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
         let l = layout(&card.title, base * 1.55, true, inner);
         let h = l.pixel_size().1 as f64;
         ops.push((pad, cy, l, dark, None));
+        if let (Some(r), Some(i)) = (rows.as_deref_mut(), card.title_src) { r.push(CardRow { item: i, y0: cy, y1: cy + h, check: None }); }
         cy += h + base * 0.35;
     }
     let mut first_section = true;
     let icon_w = base * 1.6;
-    for line in &card.lines {
+    for (li, line) in card.lines.iter().enumerate() {
+        let y_row = cy;
+        let mut check = None;
         match line {
             CardLine::Note(t) => { let l = layout(t, base * 0.95, false, inner); let h = l.pixel_size().1 as f64; ops.push((pad, cy, l, dim, None)); cy += h + base * 0.3; }
             CardLine::Section(t) => {
@@ -316,6 +353,7 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                 let bx = base * 1.15;
                 let l = layout(t, base * 0.95, false, inner - bx - base * 0.6);
                 let h = (l.pixel_size().1 as f64).max(bx);
+                check = Some([pad, cy + (h - bx) / 2.0, bx]);
                 ops.push((pad + bx + base * 0.6, cy + (h - l.pixel_size().1 as f64) / 2.0, l, dark, Some(*done)));
                 cy += h + base * 0.45;
             }
@@ -360,11 +398,12 @@ pub fn draw_card(cr: &cairo::Context, text: &str, x: f64, y: f64, w: f64, base: 
                     extras.push((pad + k as f64 * step, cy + r as f64 * (sw + base * 1.4), sw, sw, Extra::Swatch(c.clone())));
                     ops.push((pad + k as f64 * step, cy + r as f64 * (sw + base * 1.4) + sw + base * 0.15, l, dim, None));
                 }
-                let rows = (cols.len() + per_row - 1) / per_row;
-                cy += rows as f64 * (sw + base * 1.4) + base * 0.2;
+                let nrows = (cols.len() + per_row - 1) / per_row;
+                cy += nrows as f64 * (sw + base * 1.4) + base * 0.2;
             }
             _ => {}
         }
+        if let (Some(r), Some(i)) = (rows.as_deref_mut(), card.src.get(li)) { r.push(CardRow { item: *i, y0: y_row, y1: cy, check }); }
     }
     let total = cy + pad * 0.8;
     if !draw { return total; }

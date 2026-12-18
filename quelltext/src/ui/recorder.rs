@@ -384,7 +384,7 @@ impl RecorderUi {
         // Whiteboard und Schritt-Anleitung
         let wbrow = hbox(16);
         let cb_wb = gtk::CheckButton::with_label("Whiteboard: während der Aufnahme auf dem Bildschirm zeichnen");
-        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Die Markierungen werden nicht ins Video gebrannt, sondern als eigene Spuren gespeichert und lassen sich im Editor korrigieren. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
+        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Was du zeichnest, ist im Video zu sehen, so wie es auf dem Bildschirm erscheint. „Neuer Abschnitt“ leert die Tafel und setzt im Editor eine Kapitelmarke. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
         wbrow.append(&cb_wb);
         let dd_fade = gtk::DropDown::from_strings(&["Markierungen bleiben", "nach 3 s ausblenden", "nach 5 s ausblenden", "nach 10 s ausblenden"]);
         dd_fade.set_tooltip_text(Some("Ob Markierungen stehen bleiben, bis du sie löschst, oder nach einigen Sekunden von selbst verschwinden"));
@@ -1196,10 +1196,6 @@ impl RecorderUi {
             set_hint("Whiteboard nicht verfügbar: Bitte das Paket gtk4-layer-shell installieren.");
             return;
         };
-        let hidden = crate::whiteboard::hide_from_screencast();
-        if hypr::available() && !hidden {
-            if let Some(r) = self.recording.borrow_mut().as_mut() { r.notes.push("Die Zeichenebene ließ sich nicht vom Mitfilmen ausnehmen; Markierungen können zusätzlich im Video zu sehen sein.".into()); }
-        }
         let monitor = if !monitor.is_empty() { monitor.to_string() } else { hypr::focused_monitor().unwrap_or_default() };
         let opts = {
             let Some(app) = self.app.upgrade() else { return };

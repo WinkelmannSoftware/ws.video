@@ -157,16 +157,25 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String)
             }
         }
     }
-    // Whiteboard der Aufnahme (Zeit = ms im Bildschirm-Video): eigene Spuren ganz oben
+    // Whiteboard der Aufnahme: Die Zeichnungen sind seit 0.18.0 im Bildschirmvideo zu sehen (Hyprland
+    // schwärzt Ebenen, die nicht geteilt werden sollen). Aus der Aufzeichnung kommen deshalb nur die
+    // Abschnitte als Kapitelmarken; ältere Aufnahmen (bis 0.17.0, Ebene nicht im Bild) bekommen wie
+    // bisher eigene Spuren.
     if let Some(sc) = &r.screen {
         let f = r.dir.join("whiteboard.v1.jsonl");
         if let Ok(lines) = crate::wsrec::read_jsonl(&f) {
             let shift = (sc.offset - t0).max(0.0);
-            let vdur = p.clips.iter().filter(|c| c.path == sc.path).map(|c| c.media_duration).fold(0.0, f64::max);
-            let tm = crate::wsrec::TimeMap::default();
-            let pass = crate::wsrec::add_whiteboard(&mut p, &lines, &tm, "", vdur * 1000.0 + 1.0, vdur, shift, &r.dir.join("symbole"));
-            if r.dir.join(crate::wsrec::MANIFEST).exists() {
-                p.wsrec = Some(crate::wsrec::Link { package: r.dir.to_string_lossy().to_string(), version: 1, monitor: String::new(), time: tm, screen: sc.path.clone(), passthrough: pass });
+            let filmed = lines.iter().any(|l| l.get("op").and_then(|o| o.as_str()) == Some("start") && l.get("im_bild").and_then(|v| v.as_bool()) == Some(true));
+            if filmed {
+                p.marks.extend(section_marks(&lines, shift));
+                p.marks.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+            } else {
+                let vdur = p.clips.iter().filter(|c| c.path == sc.path).map(|c| c.media_duration).fold(0.0, f64::max);
+                let tm = crate::wsrec::TimeMap::default();
+                let pass = crate::wsrec::add_whiteboard(&mut p, &lines, &tm, "", vdur * 1000.0 + 1.0, vdur, shift, &r.dir.join("symbole"));
+                if r.dir.join(crate::wsrec::MANIFEST).exists() {
+                    p.wsrec = Some(crate::wsrec::Link { package: r.dir.to_string_lossy().to_string(), version: 1, monitor: String::new(), time: tm, screen: sc.path.clone(), passthrough: pass });
+                }
             }
         }
     }
@@ -492,6 +501,24 @@ pub fn add_preset(p: &mut Project, preset: &str, t: f64) -> Option<u64> {
 
 /// Vorlage einer neuen Projektkarte (Format siehe `annot::card_parse`)
 pub const CARD_TEMPLATE: &str = "@Schulung\n# Überschrift\nKurze Notiz zur Karte.\n## Aufgaben\n[x] Erste Aufgabe\n[ ] Zweite Aufgabe\n## Entscheidungen\n[ ] Offene Frage?";
+
+/// Abschnitte des Whiteboards (Knopf „Neuer Abschnitt“) als Kapitelmarken: „Abschnitt 1“ beim ersten
+/// Eintrag, dann je Abschnitt eine Marke. Zeit der Zeilen = ms im Bildschirmvideo, `shift` = dessen Start im Projekt.
+pub fn section_marks(lines: &[serde_json::Value], shift: f64) -> Vec<crate::model::Mark> {
+    let op = |l: &serde_json::Value| l.get("op").and_then(|o| o.as_str()).unwrap_or("").to_string();
+    let t = |l: &serde_json::Value| l.get("t").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0 + shift;
+    let secs: Vec<&serde_json::Value> = lines.iter().filter(|l| op(l) == "abschnitt").collect();
+    if secs.is_empty() { return Vec::new(); }
+    let mut out = Vec::new();
+    if let Some(first) = lines.iter().find(|l| matches!(op(l).as_str(), "add" | "update")) {
+        out.push(crate::model::Mark { t: snap_frame(t(first), 30), label: "Abschnitt 1".into(), cut: false });
+    }
+    for (i, l) in secs.iter().enumerate() {
+        let n = l.get("n").and_then(|v| v.as_u64()).unwrap_or(i as u64 + 2);
+        out.push(crate::model::Mark { t: snap_frame(t(l), 30), label: format!("Abschnitt {n}"), cut: false });
+    }
+    out
+}
 
 /// Projekt für den Export: Projektkarten mit der Kennzeichnung „Privat“ bleiben draußen.
 pub fn for_export(p: &Project) -> Project {

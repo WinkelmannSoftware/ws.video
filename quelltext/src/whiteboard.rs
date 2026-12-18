@@ -5,21 +5,22 @@
 //! braucht: Die Bibliothek gtk4-layer-shell muss vor libwayland geladen werden, deshalb startet WS.Video den
 //! Prozess mit `LD_PRELOAD`. Ohne die Bibliothek fehlt nur das Whiteboard, das übrige Programm hängt nicht davon ab.
 //!
-//! Beide Flächen tragen den Namen `ws-video-whiteboard`. Unter Hyprland setzt WS.Video dafür die Regel
-//! `no_screen_share`: Die Zeichnungen werden nicht mitgefilmt, sondern als Objekte aufgezeichnet und liegen
-//! später im Editor als eigene, bearbeitbare Spuren über dem Video.
+//! Die Zeichnungen werden mitgefilmt: Hyprland kann eine Ebene nur vom Teilen ausnehmen, indem es sie im Bild
+//! schwarz übermalt (`no_screen_share`), und die Zeichenebene bedeckt den ganzen Monitor. Zusätzlich gehen alle
+//! Änderungen als Objekte in `whiteboard.v1.jsonl` (für Abschnitte, Karten-Export und Auswertung).
 //!
 //! Verbindung zum Rekorder: Jede Änderung geht als JSON-Zeile (Format whiteboard.v1, ohne Zeit) auf die
 //! Standardausgabe; der Rekorder setzt die Aufnahmezeit ein. Befehle kommen zeilenweise über die Standardeingabe:
 //! `zeichnen` (umschalten), `zeichnen an`, `zeichnen aus`, `ende`.
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib};
+use gtk::{cairo, gdk, gio, glib};
 use serde_json::{json, Map, Value};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 
-pub const NAMESPACE: &str = "ws-video-whiteboard";
+/// Name der Ebenen (bis 0.17.0 „ws-video-whiteboard“ – für den galt eine Regel, die das Bild schwärzte)
+pub const NAMESPACE: &str = "ws-video-tafel";
 
 // ---------------------------------------------------------------------------------------------
 // gtk4-layer-shell über dlsym (die Bibliothek ist per LD_PRELOAD geladen)
@@ -61,45 +62,6 @@ mod ls {
     pub fn monitor(w: W, m: *mut c_void) { let f: extern "C" fn(W, *mut c_void) = unsafe { std::mem::transmute(sym("gtk_layer_set_monitor")) }; f(w, m) }
 }
 
-/// Eigenes Fenster für Eingaben (Text, Projektkarte) auf derselben Ebene wie
-/// die Zeichenebene. Popover auf einer Ebene ohne Tastatur bekommen unter
-/// Hyprland keine Tastenanschläge; ein eigenes Ebenenfenster mit fester
-/// Tastatur-Zuteilung schon. Bekommt dieselbe Ebenenregel (nicht mitgefilmt).
-fn input_window(parent: &gtk::Window) -> gtk::Window {
-    let w = gtk::Window::new();
-    w.set_decorated(false);
-    w.set_resizable(false);
-    w.add_css_class("wb-panel");
-    if ls::available() {
-        let p = wptr(&w);
-        ls::init(p);
-        ls::namespace(p, NAMESPACE);
-        ls::layer(p, ls::LAYER_OVERLAY);
-        let mon = parent.surface().and_then(|sf| gdk::Display::default().and_then(|d| d.monitor_at_surface(&sf)));
-        if let Some(m) = mon {
-            use glib::translate::ToGlibPtr;
-            let mp: *mut gdk::ffi::GdkMonitor = m.to_glib_none().0;
-            ls::monitor(p, mp as *mut std::ffi::c_void);
-        }
-        ls::keyboard(p, ls::KB_EXCLUSIVE);
-    } else {
-        w.set_transient_for(Some(parent));
-    }
-    w
-}
-
-/// Eingabefenster an eine Stelle setzen (Pixel ab oben links des Monitors)
-fn place_input(w: &gtk::Window, left: Option<i32>, right: Option<i32>, top: i32) {
-    if !ls::available() { return; }
-    let p = wptr(w);
-    ls::anchor(p, ls::EDGE_TOP, true);
-    ls::anchor(p, ls::EDGE_LEFT, left.is_some());
-    ls::anchor(p, ls::EDGE_RIGHT, right.is_some());
-    ls::margin(p, ls::EDGE_TOP, top.max(0));
-    if let Some(l) = left { ls::margin(p, ls::EDGE_LEFT, l.max(0)); }
-    if let Some(r) = right { ls::margin(p, ls::EDGE_RIGHT, r.max(0)); }
-}
-
 fn wptr(w: &gtk::Window) -> *mut std::ffi::c_void {
     use glib::translate::ToGlibPtr;
     let p: *mut gtk::ffi::GtkWindow = w.to_glib_none().0;
@@ -122,15 +84,6 @@ pub fn library() -> Option<std::path::PathBuf> {
     String::from_utf8_lossy(&out.stdout).lines().find(|l| l.contains("libgtk4-layer-shell.so.0")).and_then(|l| l.split("=>").nth(1)).map(|s| std::path::PathBuf::from(s.trim()))
 }
 
-/// Unter Hyprland: die Flächen des Whiteboards vom Bildschirm-Teilen ausnehmen. Liefert, ob es geklappt hat.
-pub fn hide_from_screencast() -> bool {
-    if !crate::recorder::hypr::available() { return false; }
-    let lua = format!("eval hl.layer_rule({{ name = \"ws-video-whiteboard\", match = {{ namespace = \"^{NAMESPACE}$\" }}, no_screen_share = true }})");
-    if crate::recorder::hypr::request(&lua).map(|r| r.trim() == "ok").unwrap_or(false) { return true; }
-    // ältere Einstellungen ohne Lua
-    crate::recorder::hypr::request(&format!("keyword layerrule noscreenshare, {NAMESPACE}")).map(|r| r.trim() == "ok").unwrap_or(false)
-}
-
 // ---------------------------------------------------------------------------------------------
 // Einstellungen und Werkzeuge
 
@@ -146,22 +99,22 @@ impl Tool {
         (Tool::Rect, "rect", "Einrahmen", "R"),
         (Tool::Ellipse, "ellipse", "Einkreisen", "K"),
         (Tool::Number, "number", "Nummer (1, 2, 3 …)", "N"),
-        (Tool::Symbol, "symbol", "SOP-Symbol (Warnung, Tipp, Klick …)", "S"),
-        (Tool::Text, "text", "Text", "T"),
+        (Tool::Symbol, "symbol", "SOP-Symbol: aus dem Feld auf die Fläche ziehen oder wählen und klicken", "S"),
+        (Tool::Text, "text", "Text: klicken und tippen, Enter = fertig, Umschalt+Enter = neue Zeile, Esc = abbrechen; Klick in eine Karte bearbeitet die Zeile", "T"),
         (Tool::Pen, "pen", "Freihand", "F"),
-        (Tool::Marker, "highlighter", "Textmarker (Gelb, Rot, Grün, Blau, Grau)", "M"),
+        (Tool::Marker, "highlighter", "Neonstift zum Markieren (Grün, Gelb, Rot, Blau, Grau)", "M"),
         (Tool::Fill, "bucket", "Füllen: Kreis oder Rahmen anklicken (Umschalt+Klick = Umrandung in Farbe und Stärke)", "E"),
     ];
 }
 
 pub const COLORS: [(&str, &str); 16] = [
     ("#39ff14", "Neongrün"), ("#ff6a00", "Neonorange"), ("#f2ff00", "Neongelb"), ("#00e5ff", "Neonblau"),
-    ("#ff2bd6", "Neonpink"), ("#00e676", "Grün (WS.Video)"), ("#ff3d3d", "Rot"), ("#ff9f1a", "Orange"),
+    ("#ff3131", "Neonrot"), ("#ff2bd6", "Neonpink"), ("#00e676", "Grün (WS.Video)"), ("#ff9f1a", "Orange"),
     ("#ffd23d", "Gelb"), ("#3db8ff", "Blau"), ("#1e40af", "Dunkelblau"), ("#b388ff", "Violett"),
     ("#9aa0a6", "Grau"), ("#ffffff", "Weiß"), ("#101418", "Schwarz"), ("#8d5524", "Braun"),
 ];
-/// Farben der Textmarker
-pub const MARKERS: [(&str, &str); 5] = [("#f2ff00", "Gelb"), ("#ff3d3d", "Rot"), ("#39ff14", "Grün"), ("#00b8ff", "Blau"), ("#9aa0a6", "Grau")];
+/// Farben des Neonstifts (Textmarker)
+pub const MARKERS: [(&str, &str); 5] = [("#39ff14", "Neongrün"), ("#f2ff00", "Neongelb"), ("#ff3131", "Neonrot"), ("#00e5ff", "Neonblau"), ("#c8ccd0", "Neongrau")];
 /// Farbe der Klick-Ringe auf der Zeichenebene
 pub const CLICK_COLOR: &str = "#f2ff00";
 /// Strichstärken (Anteil der Monitorhöhe)
@@ -214,13 +167,6 @@ fn fs(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_o
 fn fnum(v: &Value, k: &str, d: f64) -> f64 { v.get(k).and_then(|x| x.as_f64()).unwrap_or(d) }
 fn r5(v: f64) -> f64 { (v * 100000.0).round() / 100000.0 }
 
-
-fn kind_name(k: &str) -> &'static str {
-    match k { "head" => "Überschrift", "note" => "Notiz", "task" => "To-do-Liste", "img" => "Bild", "vid" => "Video", "link" => "Link", "file" => "Datei", "col" => "Farben", "con" => "Verbindung", _ => "Baustein" }
-}
-fn kind_color(k: &str) -> &'static str {
-    match k { "head" => "#00e676", "task" => "#39ff14", "note" => "#ffd23d", "img" | "vid" => "#00b8ff", "link" | "file" => "#b388ff", "col" => "#ff6a00", _ => "#00c853" }
-}
 
 /// Umriss eines Objekts (x, y, b, h als Anteil), für Treffer und Magnete
 fn obj_bbox(st: &Value) -> Option<[f64; 4]> {
@@ -484,14 +430,22 @@ struct Board {
     draw_btn: gtk::ToggleButton,
     tool_btns: RefCell<Vec<(Tool, gtk::ToggleButton)>>,
     color_area: gtk::DrawingArea,
-    width_btn: gtk::MenuButton,
+    width_btn: gtk::Button,
     last_pointer: Cell<i64>,
     marker_color: RefCell<String>,
     /// Klicks für die Ringe: x, y (0..1), Zeitpunkt in ms
     clicks: RefCell<Vec<(f64, f64, i64)>>,
     show_clicks: Cell<bool>,
-    /// offenes Texteingabefeld (höchstens eins)
-    text_win: RefCell<Option<gtk::Window>>,
+    /// Text, der gerade direkt auf der Fläche getippt wird
+    edit: RefCell<Option<Edit>>,
+    /// Baustein oder Symbol, das gerade aus der Leiste gezogen wird: Art und Stelle (0..1)
+    drop_hint: RefCell<Option<(String, (f64, f64))>>,
+    /// letzter Klick (Zeit in ms, x, y) für Doppelklicks
+    last_click: Cell<(i64, f64, f64)>,
+    /// Nummer des laufenden Abschnitts
+    section: Cell<u32>,
+    /// Verweis auf sich selbst (für Aufrufe, die ein Rc brauchen)
+    me: RefCell<std::rc::Weak<Board>>,
     /// Auswahl-Werkzeug
     sel: RefCell<Vec<String>>,
     gesture: RefCell<Gesture>,
@@ -503,8 +457,51 @@ struct Board {
     /// bei Sammeländerungen keine eigenen Rückgängig-Schritte
     quiet: Cell<bool>,
     grid: Cell<bool>,
-    /// Kartenfeld mit dieser Karte füllen (vom Kartenfeld gesetzt)
-    card_load: RefCell<Option<Rc<dyn Fn(String)>>>,
+}
+
+/// Was gerade bearbeitet wird
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+enum EditTarget {
+    /// neuer Text an dieser Stelle (oben links, 0..1)
+    NewText((f64, f64)),
+    /// vorhandener Text
+    Text(String),
+    /// Zeile einer Projektkarte: Karte, Eintrag, Vorsatz („# “, „[ ] “ …), Art, neu eingefügt
+    Card { id: String, item: usize, prefix: String, kind: String, new: bool },
+}
+
+#[derive(Clone, Debug)]
+struct Edit {
+    target: EditTarget,
+    text: String,
+    /// Schreibmarke (Byte, immer auf einer Zeichengrenze)
+    caret: usize,
+    /// Karte vor der Bearbeitung (Text, Rahmen), zum Abbrechen und für Rückgängig
+    orig: Option<(String, Value)>,
+}
+
+/// Kartenzeile zerlegen: Vorsatz, Inhalt, Art
+fn split_line(l: &str) -> (String, String, &'static str) {
+    for (p, k) in [("## ", "head"), ("# ", "head"), ("[ ] ", "task"), ("[x] ", "task"), ("[X] ", "task"), ("- ", "note"), ("-> ", "con")] {
+        if let Some(r) = l.strip_prefix(p) { return (p.to_string(), r.to_string(), k); }
+    }
+    if l == "[ ]" || l == "[x]" { return (format!("{l} "), String::new(), "task"); }
+    for (p, k) in [("Bild:", "img"), ("Video:", "vid"), ("Datei:", "file"), ("Link:", "link"), ("Farben:", "col"), ("Farbe:", "col")] {
+        if l.len() >= p.len() && l.is_char_boundary(p.len()) && l[..p.len()].eq_ignore_ascii_case(p) {
+            return (format!("{} ", &l[..p.len()]), l[p.len()..].trim_start().to_string(), k);
+        }
+    }
+    (String::new(), l.to_string(), "note")
+}
+
+/// Platzhalter, solange eine neue Zeile noch leer ist (damit die Karte Platz für sie hat)
+fn placeholder(kind: &str) -> &'static str {
+    match kind { "head" => "Überschrift", "task" => "Aufgabe", "link" => "https://", "col" => "#39ff14", "con" => "Kartentitel", "card" => "Projektkarte", _ => "Notiz" }
+}
+/// Vorsatz einer neuen Zeile dieser Art
+fn prefix_of(kind: &str, has_title: bool) -> &'static str {
+    match kind { "head" => if has_title { "## " } else { "# " }, "task" => "[ ] ", "img" => "Bild: ", "vid" => "Video: ", "file" => "Datei: ", "link" => "Link: ", "col" => "Farben: ", "con" => "-> ", _ => "" }
 }
 
 fn emit(v: &Value) {
@@ -636,11 +633,17 @@ impl Board {
                 s.set_input_region(Some(&cairo::Region::create()));
             }
         }
-        if ls::available() { ls::keyboard(wptr(&self.canvas), if on { ls::KB_ON_DEMAND } else { ls::KB_NONE }); }
+        // im Zeichenmodus bekommt die Fläche alle Tasten (Esc, Strg+Z, Text tippen)
+        if ls::available() { ls::keyboard(wptr(&self.canvas), if on { ls::KB_EXCLUSIVE } else { ls::KB_NONE }); }
+        if !on && self.edit.borrow().is_some() {
+            let me = self.me.borrow().upgrade();
+            match me { Some(b) => b.commit_edit(false), None => self.cancel_edit() }
+        }
         self.area.queue_draw();
     }
 
     fn select_tool(&self, t: Tool) {
+        if self.edit.borrow().is_some() { if let Some(b) = self.me.borrow().upgrade() { b.commit_edit(false); } }
         self.tool.set(t);
         for (k, b) in self.tool_btns.borrow().iter() { if (*k == t) != b.is_active() { b.set_active(*k == t); } }
         if !self.drawing.get() { self.set_drawing(true); }
@@ -735,6 +738,8 @@ pub fn run(args: &[String]) -> i32 {
         .wb-panelbox button.wb-mode { background: rgba(255,255,255,0.06); color: #f5f8fa; border-radius: 8px; }
         .wb-panelbox button.wb-mode:checked { background: #00e676; color: #041318; font-weight: 700; }
         .wb-panelbox entry { background: #041318; color: #f5f8fa; border: 1px solid rgba(0,230,118,0.45); border-radius: 8px; }
+        .wb-panelbox .wb-tile { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 5px 8px; }
+        .wb-panelbox .wb-tile:hover { background: rgba(0,230,118,0.18); border-color: rgba(0,230,118,0.6); }
         .wb-panelbox .wb-primary { background: #00c853; color: #041318; font-weight: 700; }
         window.wb-panel { background: #06151d; color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; }
         .wb-panel .wb-head { font-weight: 700; color: #f5f8fa; }
@@ -773,8 +778,9 @@ pub fn run(args: &[String]) -> i32 {
             ls::exclusive(p, -1);
             ls::keyboard(p, ls::KB_NONE);
         } else {
-            // Leiste: Tastatur nur nach Klick hinein (für das Kartenfeld)
-            ls::keyboard(p, ls::KB_ON_DEMAND);
+            // Leiste: ohne Tastatur (getippt wird auf der Zeichenfläche); Ränder ab Monitorkante
+            ls::keyboard(p, ls::KB_NONE);
+            ls::exclusive(p, -1);
         }
     }
 
@@ -813,28 +819,32 @@ pub fn run(args: &[String]) -> i32 {
     }
     col.append(&sep());
     // Farbe
-    let color_btn = gtk::MenuButton::new();
+    let color_btn = gtk::Button::new();
     let color_area = gtk::DrawingArea::new();
     color_area.set_content_width(18);
     color_area.set_content_height(18);
     color_btn.set_child(Some(&color_area));
     color_btn.set_tooltip_text(Some("Farbe"));
     col.append(&color_btn);
-    let width_btn = gtk::MenuButton::new();
+    let width_btn = gtk::Button::new();
     width_btn.set_tooltip_text(Some("Strichstärke wählen"));
     col.append(&width_btn);
     col.append(&sep());
-    let card_btn = gtk::ToggleButton::new();
+    let card_btn = gtk::Button::new();
     card_btn.set_child(Some(&crate::ui::icons::widget("card", 18)));
-    card_btn.set_tooltip_text(Some("Projektkarte: Überschrift, Notiz, To-do, Bild, Link … einzeln hinzufügen"));
+    card_btn.set_tooltip_text(Some("Bausteine: Projektkarte, Überschrift, Notiz, To-do, Bild, Link … in eine Karte ziehen"));
     col.append(&card_btn);
+    let section_btn = gtk::Button::new();
+    section_btn.set_child(Some(&crate::ui::icons::widget("next", 18)));
+    section_btn.set_tooltip_text(Some("Neuer Abschnitt: Tafel leeren und neu anfangen (im Editor eine Kapitelmarke)"));
+    col.append(&section_btn);
     let undo_btn = gtk::Button::new();
     undo_btn.set_child(Some(&crate::ui::icons::widget("undo", 18)));
-    undo_btn.set_tooltip_text(Some("Letzte Markierung entfernen (Strg+Z)"));
+    undo_btn.set_tooltip_text(Some("Rückgängig (Strg+Z, wiederholen: Strg+Y)"));
     col.append(&undo_btn);
     let clear_btn = gtk::Button::new();
     clear_btn.set_child(Some(&crate::ui::icons::widget("delete", 18)));
-    clear_btn.set_tooltip_text(Some("Alle Markierungen entfernen (Entf)"));
+    clear_btn.set_tooltip_text(Some("Alles entfernen (Entf löscht nur die Auswahl)"));
     col.append(&clear_btn);
     let side_btn = gtk::Button::new();
     side_btn.set_child(Some(&crate::ui::icons::widget("side", 18)));
@@ -865,7 +875,11 @@ pub fn run(args: &[String]) -> i32 {
         marker_color: RefCell::new(MARKERS[0].0.to_string()),
         clicks: RefCell::new(Vec::new()),
         show_clicks: Cell::new(true),
-        text_win: RefCell::new(None),
+        edit: RefCell::new(None),
+        drop_hint: RefCell::new(None),
+        last_click: Cell::new((0, 0.0, 0.0)),
+        section: Cell::new(1),
+        me: RefCell::new(std::rc::Weak::new()),
         sel: RefCell::new(Vec::new()),
         gesture: RefCell::new(Gesture::None),
         guides: RefCell::new(Vec::new()),
@@ -875,8 +889,8 @@ pub fn run(args: &[String]) -> i32 {
         redo_stack: RefCell::new(Vec::new()),
         quiet: Cell::new(false),
         grid: Cell::new(true),
-        card_load: RefCell::new(None),
     });
+    *board.me.borrow_mut() = Rc::downgrade(&board);
     for (t, b) in &tool_btns { if *t == Tool::Arrow { b.set_active(true); } }
     let set_width_label = {
         let bd = Rc::downgrade(&board);
@@ -915,44 +929,82 @@ pub fn run(args: &[String]) -> i32 {
         });
     }
     fn col_of(s: &str) -> (f64, f64, f64, f64) { crate::model::parse_color(s) }
-    // Farbauswahl
+    // ---- Felder neben der Leiste: Farbe, Stärke, Neonstift, Symbole, Bausteine. Eigene Kästen im
+    // Fenster der Leiste statt Aufklapp-Menüs (die bekamen unter Hyprland keine Klicks).
+    let fly_rev = gtk::Revealer::new();
+    fly_rev.set_transition_type(gtk::RevealerTransitionType::None);
+    fly_rev.set_valign(gtk::Align::Start);
+    let fly_stack = gtk::Stack::new();
+    fly_stack.set_vhomogeneous(false);
+    fly_stack.set_hhomogeneous(false);
+    let fly_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    fly_box.add_css_class("wb-panelbox");
+    fly_box.append(&fly_stack);
+    fly_rev.set_child(Some(&fly_box));
+    if opts.right { bar_row.prepend(&fly_rev); } else { bar_row.append(&fly_rev); }
+    let open_fly: Rc<dyn Fn(&str, bool)> = {
+        let (rev, st) = (fly_rev.clone(), fly_stack.clone());
+        Rc::new(move |name: &str, toggle: bool| {
+            if name.is_empty() { rev.set_reveal_child(false); return; }
+            let same = rev.reveals_child() && st.visible_child_name().map(|n| n == name).unwrap_or(false);
+            if same && toggle { rev.set_reveal_child(false); return; }
+            st.set_visible_child_name(name);
+            rev.set_reveal_child(true);
+        })
+    };
+    let page = |title: &str, hint: &str| -> gtk::Box {
+        let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let l = gtk::Label::new(Some(title));
+        l.add_css_class("wb-head");
+        l.set_halign(gtk::Align::Start);
+        b.append(&l);
+        if !hint.is_empty() {
+            let x = gtk::Label::new(Some(hint));
+            x.add_css_class("wb-dim");
+            x.set_wrap(true);
+            x.set_xalign(0.0);
+            x.set_max_width_chars(28);
+            b.append(&x);
+        }
+        b
+    };
+    // Farbe
     {
-        let pop = gtk::Popover::new();
+        let pg = page("Farbe", "");
         let grid = gtk::Grid::new();
         grid.set_row_spacing(4);
         grid.set_column_spacing(4);
         for (i, (c, name)) in COLORS.iter().enumerate() {
             let b = gtk::Button::new();
+            b.add_css_class("flat");
             b.set_tooltip_text(Some(name));
             let da = gtk::DrawingArea::new();
-            da.set_content_width(20);
-            da.set_content_height(20);
+            da.set_content_width(24);
+            da.set_content_height(24);
             let cc = c.to_string();
-            da.set_draw_func(move |_, cr, w, h| { let k = col_of(&cc); cr.arc(w as f64 / 2.0, h as f64 / 2.0, 9.0, 0.0, 6.3); cr.set_source_rgba(k.0, k.1, k.2, 1.0); let _ = cr.fill(); });
+            da.set_draw_func(move |_, cr, w, h| { let k = col_of(&cc); cr.arc(w as f64 / 2.0, h as f64 / 2.0, 10.5, 0.0, 6.3); cr.set_source_rgba(k.0, k.1, k.2, 1.0); let _ = cr.fill_preserve(); cr.set_source_rgba(1.0, 1.0, 1.0, 0.25); cr.set_line_width(1.0); let _ = cr.stroke(); });
             b.set_child(Some(&da));
-            let bd = Rc::downgrade(&board);
-            let p = pop.clone();
-            let cc = c.to_string();
-            b.connect_clicked(move |_| { if let Some(bd) = bd.upgrade() { bd.opts.borrow_mut().color = cc.clone(); bd.color_area.queue_draw(); emit(&json!({"op": "einstellung", "farbe": cc})); } p.popdown(); });
+            let (bd, of, cc) = (Rc::downgrade(&board), open_fly.clone(), c.to_string());
+            b.connect_clicked(move |_| {
+                if let Some(bd) = bd.upgrade() { bd.opts.borrow_mut().color = cc.clone(); bd.color_area.queue_draw(); emit(&json!({"op": "einstellung", "farbe": cc})); }
+                of("", false);
+            });
             grid.attach(&b, (i % 4) as i32, (i / 4) as i32, 1, 1);
         }
-        pop.set_child(Some(&grid));
-        color_btn.set_popover(Some(&pop));
-        let dir = if opts.right { gtk::ArrowType::Left } else { gtk::ArrowType::Right };
-        color_btn.set_direction(dir);
-        width_btn.set_direction(dir);
+        pg.append(&grid);
+        fly_stack.add_named(&pg, Some("farbe"));
+        let of = open_fly.clone();
+        color_btn.connect_clicked(move |_| of("farbe", true));
     }
+    // Strichstärke
     {
-        let bd = Rc::downgrade(&board);
-        let swl = set_width_label.clone();
-        // Auswahl zum Anklicken: jede Stärke als Linie mit Namen
-        let pop = gtk::Popover::new();
-        let lst = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let pg = page("Strichstärke", "");
         for (i, (_, name)) in WIDTHS.iter().enumerate() {
             let b = gtk::Button::new();
+            b.add_css_class("flat");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let da = gtk::DrawingArea::new();
-            da.set_content_width(44);
+            da.set_content_width(48);
             da.set_content_height(18);
             let lw = [1.0, 2.0, 3.0, 4.5, 6.5][i];
             da.set_draw_func(move |_, cr, w, h| {
@@ -964,355 +1016,117 @@ pub fn run(args: &[String]) -> i32 {
                 let _ = cr.stroke();
             });
             row.append(&da);
-            row.append(&gtk::Label::new(Some(name)));
+            let l = gtk::Label::new(Some(name));
+            l.set_xalign(0.0);
+            row.append(&l);
             b.set_child(Some(&row));
-            let (bd, swl, p) = (bd.clone(), swl.clone(), pop.clone());
+            let (bd, swl, of) = (Rc::downgrade(&board), set_width_label.clone(), open_fly.clone());
             b.connect_clicked(move |_| {
                 if let Some(b) = bd.upgrade() { b.opts.borrow_mut().width = i; emit(&json!({"op": "einstellung", "staerke": i})); }
                 swl();
-                p.popdown();
+                of("", false);
             });
-            lst.append(&b);
+            pg.append(&b);
         }
-        pop.set_child(Some(&lst));
-        width_btn.set_popover(Some(&pop));
+        fly_stack.add_named(&pg, Some("breite"));
+        let of = open_fly.clone();
+        width_btn.connect_clicked(move |_| of("breite", true));
     }
-    // Symbol-Auswahl: Klick auf das Symbol-Werkzeug öffnet die Liste
-    let sym_pop = gtk::Popover::new();
+    // Neonstift
     {
-        let flow = gtk::FlowBox::new();
-        flow.set_max_children_per_line(7);
-        flow.set_min_children_per_line(7);
-        flow.set_selection_mode(gtk::SelectionMode::None);
-        for (id, name, data) in crate::sop::SYMBOLS {
+        let pg = page("Neonstift", "Farbe wählen, dann über Text oder Stellen ziehen.");
+        for (c, name) in MARKERS {
             let b = gtk::Button::new();
-            b.set_tooltip_text(Some(name));
-            if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(data)) {
-                let pic = gtk::Picture::for_paintable(&tex);
-                pic.set_size_request(28, 28);
-                b.set_child(Some(&pic));
-            }
-            let bd = Rc::downgrade(&board);
-            let p = sym_pop.clone();
-            b.connect_clicked(move |_| { if let Some(bd) = bd.upgrade() { *bd.icon.borrow_mut() = id.to_string(); bd.select_tool(Tool::Symbol); } p.popdown(); });
-            flow.insert(&b, -1);
+            b.add_css_class("flat");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let da = gtk::DrawingArea::new();
+            da.set_content_width(44);
+            da.set_content_height(16);
+            let cc = c.to_string();
+            da.set_draw_func(move |_, cr, w, h| { let k = col_of(&cc); crate::ui::rounded_rect(cr, 0.0, 0.0, w as f64, h as f64, 4.0); cr.set_source_rgba(k.0, k.1, k.2, 0.8); let _ = cr.fill(); });
+            row.append(&da);
+            let l = gtk::Label::new(Some(name));
+            l.set_xalign(0.0);
+            row.append(&l);
+            b.set_child(Some(&row));
+            let (bd, of, cc) = (Rc::downgrade(&board), open_fly.clone(), c.to_string());
+            b.connect_clicked(move |_| {
+                if let Some(bd) = bd.upgrade() { *bd.marker_color.borrow_mut() = cc.clone(); bd.select_tool(Tool::Marker); }
+                of("", false);
+            });
+            pg.append(&b);
         }
-        sym_pop.set_child(Some(&flow));
-        sym_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+        fly_stack.add_named(&pg, Some("stift"));
     }
-    // Projektkarte (wie im Visionboard): eine Karte, in die Elemente einzeln
-    // hinzugefügt werden – Überschrift, Notiz, To-do, Bild, Link … in beliebiger
-    // Reihenfolge und beliebig oft. Eine gewählte Karte (Auswählen-Werkzeug) wird
-    // hier bearbeitet; eine Karte lässt sich mit dem Auswählen-Werkzeug auf eine
-    // andere ziehen und wird dort an der grünen Linie eingefügt.
-    let card_rev = gtk::Revealer::new();
-    card_rev.set_transition_type(gtk::RevealerTransitionType::None);
-    card_rev.set_valign(gtk::Align::Start);
+    // Symbole: auf die Fläche ziehen oder wählen und klicken
     {
-        #[derive(Default)]
-        struct CardEdit { id: Option<String>, kind: String, tags: Vec<String>, lines: Vec<String> }
-        let ce = Rc::new(RefCell::new(CardEdit { kind: "note".into(), ..Default::default() }));
-        let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        bx.add_css_class("wb-panelbox");
-        bx.set_size_request(320, -1);
-        let head = gtk::Label::new(Some("Projektkarte"));
-        head.add_css_class("wb-head");
-        head.set_halign(gtk::Align::Start);
-        bx.append(&head);
-        let hint = gtk::Label::new(Some("Element wählen, Text eingeben, Enter. Jedes Element kommt unten in die Karte. Mit dem Auswählen-Werkzeug (V) Karten verschieben, an der Kante breiter ziehen oder auf eine andere Karte ziehen, um sie einzufügen."));
-        hint.set_wrap(true);
-        hint.set_xalign(0.0);
-        hint.set_max_width_chars(40);
-        hint.add_css_class("wb-dim");
-        bx.append(&hint);
+        let pg = page("Symbole", "Auf die Fläche ziehen, oder anklicken und dann auf die Fläche klicken.");
         let grid = gtk::Grid::new();
         grid.set_row_spacing(4);
         grid.set_column_spacing(4);
-        let kinds: [(&str, &str, &str); 9] = [
-            ("head", "Überschrift", "Überschrift (die erste wird zum Kartentitel)"), ("note", "Notiz", "Freier Text"), ("task", "To-do", "Aufgabe zum Abhaken"),
-            ("img", "Bild", "Pfad zu einem Bild"), ("vid", "Video", "Pfad zu einem Video"), ("link", "Link", "Adresse, optional „Titel | https://…“"),
-            ("file", "Datei", "Pfad zu einer Datei"), ("col", "Farben", "Farben, z. B. #39ff14 #ff6a00"), ("con", "→ Verbindung", "Titel der Karte, zu der eine Linie führt"),
-        ];
-        let mut kind_btns: Vec<(String, gtk::ToggleButton)> = Vec::new();
-        let mut kfirst: Option<gtk::ToggleButton> = None;
-        for (i, (k, label, tip)) in kinds.iter().enumerate() {
-            let b = gtk::ToggleButton::with_label(label);
-            b.add_css_class("wb-mode");
-            b.set_tooltip_text(Some(tip));
-            if let Some(f) = &kfirst { b.set_group(Some(f)); } else { kfirst = Some(b.clone()); }
-            if *k == "note" { b.set_active(true); }
-            grid.attach(&b, (i % 3) as i32, (i / 3) as i32, 1, 1);
-            kind_btns.push((k.to_string(), b));
-        }
-        bx.append(&grid);
-        let e_new = gtk::Entry::new();
-        e_new.set_placeholder_text(Some("Notiz eingeben, Enter = hinzufügen"));
-        bx.append(&e_new);
-        let cur = gtk::Label::new(None);
-        cur.set_xalign(0.0);
-        cur.add_css_class("wb-head");
-        bx.append(&cur);
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        bx.append(&list);
-        let cb_priv = gtk::CheckButton::with_label("Privat (nur für den Schnitt, nicht im fertigen Video)");
-        bx.append(&cb_priv);
-        let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let b_new = gtk::Button::with_label("Neue Karte");
-        b_new.set_tooltip_text(Some("Das nächste Element beginnt eine neue Karte an einer freien Stelle"));
-        let b_hide = gtk::Button::with_label("Karte löschen");
-        let b_close = gtk::Button::with_label("Fertig");
-        b_close.add_css_class("wb-primary");
-        b_close.set_tooltip_text(Some("Feld schließen, die Karte bleibt stehen (Esc)"));
-        row2.append(&b_new); row2.append(&b_hide); row2.append(&b_close);
-        bx.append(&row2);
-        card_rev.set_child(Some(&bx));
-
-        // Karte auf der Zeichenebene an den Inhalt des Feldes angleichen
-        let publish: Rc<dyn Fn()> = {
-            let (bd, ce) = (Rc::downgrade(&board), ce.clone());
-            Rc::new(move || {
-                let Some(b) = bd.upgrade() else { return };
-                let (id, text) = {
-                    let c = ce.borrow();
-                    let Some(id) = c.id.clone() else { return };
-                    let mut text = String::new();
-                    for t in &c.tags { text.push_str(t); text.push('\n'); }
-                    for l in &c.lines { text.push_str(l); text.push('\n'); }
-                    (id, text)
-                };
-                if b.get(&id).is_none() { ce.borrow_mut().id = None; return; }
-                b.push_undo();
-                b.quiet.set(true);
-                b.set_card_text(&id, &text);
-                b.quiet.set(false);
-                b.follow_arrows(&[id], true);
-                b.area.queue_draw();
-            })
-        };
-        // Einträge der aktuellen Karte anzeigen: abhaken, nach oben/unten, entfernen
-        let rebuild: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
-        {
-            let (list, ce, publish, rb, cur, cb_priv) = (list.clone(), ce.clone(), publish.clone(), rebuild.clone(), cur.clone(), cb_priv.clone());
-            let f: Rc<dyn Fn()> = Rc::new(move || {
-                while let Some(ch) = list.first_child() { list.remove(&ch); }
-                let (lines, has, private) = { let c = ce.borrow(); (c.lines.clone(), c.id.is_some(), c.tags.iter().any(|t| t.eq_ignore_ascii_case("@privat"))) };
-                cb_priv.set_active(private);
-                cur.set_text(if has { "Elemente der Karte" } else { "Neue Karte: erstes Element eingeben" });
-                let n = lines.len();
-                let again = |rb: &Rc<RefCell<Option<Rc<dyn Fn()>>>>| { let f = rb.borrow().clone(); if let Some(f) = f { glib::idle_add_local_once(move || f()); } };
-                for (i, l) in lines.iter().enumerate() {
-                    let r = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-                    let task = l.strip_prefix("[x] ").map(|t| (true, t)).or_else(|| l.strip_prefix("[ ] ").map(|t| (false, t)));
-                    match task {
-                        Some((done, t)) => {
-                            let cb = gtk::CheckButton::with_label(t);
-                            cb.set_active(done);
-                            cb.set_hexpand(true);
-                            let (ce, publish) = (ce.clone(), publish.clone());
-                            let t = t.to_string();
-                            cb.connect_toggled(move |cb| {
-                                if let Some(x) = ce.borrow_mut().lines.get_mut(i) { *x = format!("{} {t}", if cb.is_active() { "[x]" } else { "[ ]" }); }
-                                publish();
-                            });
-                            r.append(&cb);
-                        }
-                        None => {
-                            let (txt, bold) = if let Some(x) = l.strip_prefix("# ") { (x, true) } else if let Some(x) = l.strip_prefix("## ") { (x, true) } else { (l.as_str(), false) };
-                            let lab = gtk::Label::new(Some(txt));
-                            lab.set_xalign(0.0);
-                            lab.set_hexpand(true);
-                            lab.set_wrap(true);
-                            lab.set_max_width_chars(28);
-                            lab.add_css_class(if bold { "wb-head" } else { "wb-dim" });
-                            r.append(&lab);
-                        }
-                    }
-                    for (sym, tip, d) in [("▲", "nach oben", -1i32), ("▼", "nach unten", 1)] {
-                        let j = i as i32 + d;
-                        let btn = gtk::Button::with_label(sym);
-                        btn.add_css_class("flat");
-                        btn.set_tooltip_text(Some(tip));
-                        btn.set_sensitive(j >= 0 && (j as usize) < n);
-                        let (ce, publish, rb) = (ce.clone(), publish.clone(), rb.clone());
-                        btn.connect_clicked(move |_| {
-                            { let mut c = ce.borrow_mut(); if (j as usize) < c.lines.len() { c.lines.swap(i, j as usize); } }
-                            publish();
-                            again(&rb);
-                        });
-                        r.append(&btn);
-                    }
-                    let del = gtk::Button::with_label("✕");
-                    del.add_css_class("flat");
-                    del.set_tooltip_text(Some("Element entfernen"));
-                    let (ce, publish, rb) = (ce.clone(), publish.clone(), rb.clone());
-                    del.connect_clicked(move |_| {
-                        { let mut c = ce.borrow_mut(); if i < c.lines.len() { c.lines.remove(i); } }
-                        publish();
-                        again(&rb);
-                    });
-                    r.append(&del);
-                    list.append(&r);
-                }
+        for (i, (id, name, data)) in crate::sop::SYMBOLS.iter().enumerate() {
+            let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            tile.add_css_class("wb-tile");
+            tile.set_tooltip_text(Some(name));
+            if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(data)) {
+                let pic = gtk::Image::from_paintable(Some(&tex));
+                pic.set_pixel_size(30);
+                pic.set_can_target(false);
+                tile.append(&pic);
+            }
+            let (bd, of, id2) = (Rc::downgrade(&board), open_fly.clone(), id.to_string());
+            let click: Rc<dyn Fn()> = Rc::new(move || {
+                if let Some(bd) = bd.upgrade() { *bd.icon.borrow_mut() = id2.clone(); bd.select_tool(Tool::Symbol); }
+                of("", false);
             });
-            *rebuild.borrow_mut() = Some(f);
+            attach_drag(&board, tile.upcast_ref(), format!("sym:{id}"), click);
+            grid.attach(&tile, (i % 6) as i32, (i / 6) as i32, 1, 1);
         }
-        // Element-Art wählen: Platzhalter im Eingabefeld passt sich an
-        for (k, btn) in &kind_btns {
-            let (ce, k, e_new) = (ce.clone(), k.clone(), e_new.clone());
-            btn.connect_toggled(move |b| {
-                if !b.is_active() { return; }
-                ce.borrow_mut().kind = k.clone();
-                e_new.set_placeholder_text(Some(&format!("{} eingeben, Enter = hinzufügen", if k == "task" { "Aufgabe" } else { kind_name(&k) })));
-                e_new.grab_focus();
-            });
-        }
-        let add_line = {
-            let (bd, ce, publish, rebuild, e_new, cb_priv) = (Rc::downgrade(&board), ce.clone(), publish.clone(), rebuild.clone(), e_new.clone(), cb_priv.clone());
-            Rc::new(move || {
-                let Some(b) = bd.upgrade() else { return };
-                let t = e_new.text().trim().to_string();
-                if t.is_empty() { return; }
-                let gone = ce.borrow().id.as_ref().map(|i| b.get(i).is_none()).unwrap_or(true);
-                if gone { let mut c = ce.borrow_mut(); c.id = None; c.lines.clear(); }
-                {
-                    let mut c = ce.borrow_mut();
-                    let line = match c.kind.as_str() {
-                        "head" => if c.lines.iter().any(|l| l.starts_with("# ")) { format!("## {t}") } else { format!("# {t}") },
-                        "note" => t, "img" => format!("Bild: {t}"), "vid" => format!("Video: {t}"),
-                        "link" => format!("Link: {t}"), "file" => format!("Datei: {t}"), "col" => format!("Farben: {t}"), "con" => format!("-> {t}"),
-                        _ => format!("[ ] {t}"),
-                    };
-                    c.lines.push(line);
-                }
-                e_new.set_text("");
-                if ce.borrow().id.is_none() {
-                    // neue Karte an einer freien Stelle, gegenüber der Leiste
-                    let (sw, sh) = b.size();
-                    let (wf, size) = (0.22, 0.02);
-                    let mut text = String::new();
-                    if cb_priv.is_active() { text.push_str("@Privat\n"); }
-                    for l in &ce.borrow().lines { text.push_str(l); text.push('\n'); }
-                    let hf = crate::annot::card_height_plain(&text, wf * sw, size * sh) / sh;
-                    let pref = if b.opts.borrow().right { (0.04, 0.08) } else { (1.0 - wf - 0.04, 0.08) };
-                    let (x, y) = b.free_spot(pref, (wf, hf));
-                    let mut m = Map::new();
-                    m.insert("type".into(), json!("card"));
-                    m.insert("text".into(), json!(text));
-                    m.insert("size".into(), json!(size));
-                    m.insert("color".into(), json!(kind_color("head")));
-                    m.insert("rect".into(), json!([r5(x), r5(y), wf, r5(hf)]));
-                    let id = b.add(m);
-                    let mut c = ce.borrow_mut();
-                    c.id = Some(id.clone());
-                    c.tags = if cb_priv.is_active() { vec!["@Privat".into()] } else { Vec::new() };
-                    drop(c);
-                    *b.sel.borrow_mut() = vec![id];
-                    b.area.queue_draw();
-                } else {
-                    publish();
-                }
-                if let Some(f) = rebuild.borrow().clone() { f(); }
-            })
-        };
-        { let a = add_line.clone(); e_new.connect_activate(move |_| a()); }
-        {
-            let (ce, publish) = (ce.clone(), publish.clone());
-            cb_priv.connect_toggled(move |cb| {
-                let changed = {
-                    let mut c = ce.borrow_mut();
-                    let had = c.tags.iter().any(|t| t.eq_ignore_ascii_case("@privat"));
-                    if had == cb.is_active() { false } else {
-                        c.tags.retain(|t| !t.eq_ignore_ascii_case("@privat"));
-                        if cb.is_active() { c.tags.insert(0, "@Privat".into()); }
-                        true
-                    }
-                };
-                if changed { publish(); }
-            });
-        }
-        // eine mit dem Auswählen-Werkzeug gewählte Karte ins Feld laden
-        {
-            let (ce, rebuild, bd) = (ce.clone(), rebuild.clone(), Rc::downgrade(&board));
-            let f: Rc<dyn Fn(String)> = Rc::new(move |id: String| {
-                let Some(b) = bd.upgrade() else { return };
-                let Some(st) = b.get(&id) else { return };
-                let (tags, lines) = card_lines(&fs(&st, "text"));
-                { let mut c = ce.borrow_mut(); c.id = Some(id); c.tags = tags; c.lines = lines; }
-                if let Some(f) = rebuild.borrow().clone() { glib::idle_add_local_once(move || f()); }
-            });
-            *board.card_load.borrow_mut() = Some(f);
-        }
-        {
-            let (ce, rebuild, bd) = (ce.clone(), rebuild.clone(), Rc::downgrade(&board));
-            b_new.connect_clicked(move |_| {
-                { let mut c = ce.borrow_mut(); c.id = None; c.lines.clear(); c.tags.clear(); }
-                if let Some(b) = bd.upgrade() { b.sel.borrow_mut().clear(); b.area.queue_draw(); }
-                if let Some(f) = rebuild.borrow().clone() { f(); }
-            });
-        }
-        {
-            let (ce, bd, rebuild) = (ce.clone(), Rc::downgrade(&board), rebuild.clone());
-            b_hide.connect_clicked(move |_| {
-                let id = ce.borrow_mut().id.take();
-                if let (Some(id), Some(b)) = (id, bd.upgrade()) { b.remove(&id); b.sel.borrow_mut().retain(|s| s != &id); b.area.queue_draw(); }
-                { let mut c = ce.borrow_mut(); c.lines.clear(); c.tags.clear(); }
-                if let Some(f) = rebuild.borrow().clone() { f(); }
-            });
-        }
-        {
-            // Knopf in der Leiste öffnet das Feld direkt neben den Werkzeugen (gleiches
-            // Fenster wie die Leiste, damit Klicks und Tastatur sicher ankommen)
-            let (rev, bd, rebuild, e_new) = (card_rev.clone(), Rc::downgrade(&board), rebuild.clone(), e_new.clone());
-            card_btn.connect_toggled(move |btn| {
-                rev.set_reveal_child(btn.is_active());
-                if btn.is_active() {
-                    // die Zeichenfläche lässt Klicks durch, solange das Feld offen ist
-                    if let Some(b) = bd.upgrade() { b.set_drawing(false); }
-                    if let Some(f) = rebuild.borrow().clone() { f(); }
-                    e_new.grab_focus();
-                }
-            });
-            let cb = card_btn.clone();
-            b_close.connect_clicked(move |_| cb.set_active(false));
-            let keys = gtk::EventControllerKey::new();
-            let cb = card_btn.clone();
-            keys.connect_key_pressed(move |_, k, _, _| {
-                if k == gdk::Key::Escape && cb.is_active() { cb.set_active(false); glib::Propagation::Stop } else { glib::Propagation::Proceed }
-            });
-            bx.add_controller(keys);
-        }
+        pg.append(&grid);
+        fly_stack.add_named(&pg, Some("symbole"));
     }
-    if opts.right { bar_row.prepend(&card_rev); } else { bar_row.append(&card_rev); }
-    // Textmarker-Farben: Klick auf das Textmarker-Werkzeug öffnet die Auswahl
-    let mk_pop = gtk::Popover::new();
+    // Bausteine der Projektkarte
     {
-        let rowb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        for (c, name) in MARKERS {
-            let b = gtk::Button::new();
-            b.set_tooltip_text(Some(name));
-            let da = gtk::DrawingArea::new();
-            da.set_content_width(26);
-            da.set_content_height(14);
-            let cc = c.to_string();
-            da.set_draw_func(move |_, cr, w, h| { let k = col_of(&cc); cr.rectangle(0.0, 0.0, w as f64, h as f64); cr.set_source_rgba(k.0, k.1, k.2, 0.75); let _ = cr.fill(); });
-            b.set_child(Some(&da));
-            let (bd, p, cc) = (Rc::downgrade(&board), mk_pop.clone(), c.to_string());
-            b.connect_clicked(move |_| { if let Some(bd) = bd.upgrade() { *bd.marker_color.borrow_mut() = cc.clone(); } p.popdown(); });
-            rowb.append(&b);
+        let pg = page("Bausteine", "In eine Karte ziehen (die grüne Linie zeigt die Stelle) oder auf die freie Fläche. Klick: in die gewählte Karte. In der Karte: Doppelklick bearbeitet eine Zeile, Klick aufs Kästchen hakt ab.");
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(4);
+        grid.set_column_spacing(4);
+        let kinds: [(&str, &'static str); 10] = [("card", "card"), ("head", "text"), ("note", "note"), ("task", "rect"), ("img", "image"), ("vid", "film"), ("link", "export"), ("file", "folder"), ("col", "palette"), ("con", "arrow")];
+        for (i, (k, icon)) in kinds.iter().enumerate() {
+            let tile = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            tile.add_css_class("wb-tile");
+            let ic = crate::ui::icons::widget(icon, 16);
+            ic.set_can_target(false);
+            tile.append(&ic);
+            let l = gtk::Label::new(Some(element_label(k)));
+            l.set_xalign(0.0);
+            l.set_can_target(false);
+            tile.append(&l);
+            let (bd, k2) = (Rc::downgrade(&board), k.to_string());
+            let click: Rc<dyn Fn()> = Rc::new(move || { if let Some(b) = bd.upgrade() { b.click_element(&k2); } });
+            attach_drag(&board, tile.upcast_ref(), k.to_string(), click);
+            grid.attach(&tile, (i % 2) as i32, (i / 2) as i32, 1, 1);
         }
-        mk_pop.set_child(Some(&rowb));
-        mk_pop.set_position(if opts.right { gtk::PositionType::Left } else { gtk::PositionType::Right });
+        pg.append(&grid);
+        fly_stack.add_named(&pg, Some("bausteine"));
+        let of = open_fly.clone();
+        card_btn.connect_clicked(move |_| of("bausteine", true));
     }
     for (t, b) in &tool_btns {
         let bd = Rc::downgrade(&board);
         let t = *t;
-        let sp = sym_pop.clone();
-        let mp = mk_pop.clone();
+        let (of, st, rev) = (open_fly.clone(), fly_stack.clone(), fly_rev.clone());
         b.connect_toggled(move |b| {
             if !b.is_active() { return; }
             if let Some(bd) = bd.upgrade() { bd.select_tool(t); }
-            if t == Tool::Symbol { if sp.parent().is_some() { sp.unparent(); } sp.set_parent(b); sp.popup(); }
-            if t == Tool::Marker { if mp.parent().is_some() { mp.unparent(); } mp.set_parent(b); mp.popup(); }
+            match t {
+                Tool::Symbol => of("symbole", false),
+                Tool::Marker => of("stift", false),
+                _ => {
+                    let page = st.visible_child_name().map(|n| n.to_string()).unwrap_or_default();
+                    if rev.reveals_child() && (page == "symbole" || page == "stift") { of("", false); }
+                }
+            }
         });
         // erneuter Klick auf das aktive Werkzeug schaltet das Zeichnen wieder ein
         let bd = Rc::downgrade(&board);
@@ -1322,24 +1136,17 @@ pub fn run(args: &[String]) -> i32 {
         let bd = Rc::downgrade(&board);
         draw_btn.connect_toggled(move |b| { if let Some(bd) = bd.upgrade() { if bd.drawing.get() != b.is_active() { bd.set_drawing(b.is_active()); } } });
     }
-    { let bd = Rc::downgrade(&board); undo_btn.connect_clicked(move |_| { if let Some(b) = bd.upgrade() { b.undo(); } }); }
-    { let bd = Rc::downgrade(&board); clear_btn.connect_clicked(move |_| { if let Some(b) = bd.upgrade() { b.clear(); } }); }
+    { let bd = Rc::downgrade(&board); undo_btn.connect_clicked(move |_| { if let Some(b) = bd.upgrade() { b.commit_edit(false); b.undo(); } }); }
+    { let bd = Rc::downgrade(&board); clear_btn.connect_clicked(move |_| { if let Some(b) = bd.upgrade() { b.commit_edit(false); b.clear(); } }); }
+    { let bd = Rc::downgrade(&board); section_btn.connect_clicked(move |_| { if let Some(b) = bd.upgrade() { b.new_section(); } }); }
     {
         let bd = Rc::downgrade(&board);
-        let sp = sym_pop.clone();
-        let mp = mk_pop.clone();
-        let cb2 = color_btn.clone();
-        let (row_s, rev_s, col_s) = (bar_row.clone(), card_rev.clone(), col.clone());
+        let (row_s, rev_s, col_s) = (bar_row.clone(), fly_rev.clone(), col.clone());
         side_btn.connect_clicked(move |_| {
             if let Some(b) = bd.upgrade() {
                 let r = !b.opts.borrow().right;
                 b.opts.borrow_mut().right = r;
-                sp.set_position(if r { gtk::PositionType::Left } else { gtk::PositionType::Right });
-                mp.set_position(if r { gtk::PositionType::Left } else { gtk::PositionType::Right });
-                let dir = if r { gtk::ArrowType::Left } else { gtk::ArrowType::Right };
-                cb2.set_direction(dir);
                 if r { row_s.reorder_child_after(&col_s, Some(&rev_s)); } else { row_s.reorder_child_after(&rev_s, Some(&col_s)); }
-                b.width_btn.set_direction(dir);
                 b.place_bar();
                 emit(&json!({"op": "einstellung", "seite": if r { "rechts" } else { "links" }}));
             }
@@ -1393,10 +1200,12 @@ pub fn run(args: &[String]) -> i32 {
             }
             // gefüllte Kreise und Rahmen sind Hintergrund: zuerst, dann der Rest
             let filled = |st: &Value| matches!(fs(st, "type").as_str(), "rect" | "ellipse") && col_of(&fs(st, "fill")).3 > 0.0;
+            let editing = match b.edit.borrow().as_ref().map(|e| &e.target) { Some(EditTarget::Text(id)) => id.clone(), _ => String::new() };
             for (_, st) in b.objects.borrow().iter().filter(|o| filled(&o.1)) { draw_object(cr, st, w, h); }
-            for (_, st) in b.objects.borrow().iter().filter(|o| !filled(&o.1)) { draw_object(cr, st, w, h); }
+            for (_, st) in b.objects.borrow().iter().filter(|o| !filled(&o.1) && o.0 != editing) { draw_object(cr, st, w, h); }
             if let Some(p) = b.preview.borrow().as_ref() { draw_object(cr, p, w, h); }
             b.draw_ui(cr, w, h);
+            b.draw_edit(cr, w, h);
             // Klick-Ringe: wachsen und verblassen in 0,7 s
             {
                 let now = now_ms();
@@ -1411,13 +1220,6 @@ pub fn run(args: &[String]) -> i32 {
                     cr.set_line_width((h * 0.004).max(2.5));
                     let _ = cr.stroke();
                 }
-            }
-            if b.drawing.get() {
-                // dezenter Rahmen: Zeichenmodus ist an (wird nicht mitgefilmt)
-                cr.set_source_rgba(1.0, 0.24, 0.24, 0.55);
-                cr.set_line_width(4.0);
-                cr.rectangle(2.0, 2.0, w - 4.0, h - 4.0);
-                let _ = cr.stroke();
             }
         });
     }
@@ -1437,12 +1239,26 @@ pub fn run(args: &[String]) -> i32 {
             dp.borrow_mut().clear();
             dp.borrow_mut().push(p);
             let r5 = |v: f64| (v * 100000.0).round() / 100000.0;
+            // laufende Eingabe abschließen; ein Klick mit dem Text-Werkzeug beendet sie nur
+            if b.edit.borrow().is_some() {
+                b.commit_edit(false);
+                if b.tool.get() == Tool::Text { return; }
+            }
+            // Kästchen einer Aufgabe in einer Karte: abhaken (mit jedem Werkzeug außer Stift und Zeiger)
+            if !matches!(b.tool.get(), Tool::Pen | Tool::Marker | Tool::Pointer) && b.toggle_check_at(p) { return; }
             match b.tool.get() {
                 Tool::Fill => {
                     // oberste Form unter dem Klick füllen oder (Umschalt) umranden
                     b.fill_at(p, shift);
                 }
                 Tool::Move => {
+                    // Doppelklick: Zeile einer Karte oder Text bearbeiten
+                    let now = now_ms();
+                    let (lt, lx, ly) = b.last_click.get();
+                    b.last_click.set((now, p.0, p.1));
+                    if now - lt < 450 && ((p.0 - lx) * w).hypot((p.1 - ly) * h) < 8.0 {
+                        if let Some(id) = b.hit(p) { if b.start_edit_at(&id, p) { return; } }
+                    }
                     b.sel_begin(p, shift);
                     b.area.queue_draw();
                 }
@@ -1474,49 +1290,12 @@ pub fn run(args: &[String]) -> i32 {
                     b.add(m);
                 }
                 Tool::Text => {
-                    // kleines Eingabefenster an der Stelle, mit eigener Tastatur;
-                    // ein zweiter Klick schließt ein offenes Feld nur
-                    let open = b.text_win.borrow_mut().take();
-                    if let Some(w) = open { w.destroy(); return; }
-                    let win = input_window(&b.canvas);
-                    *b.text_win.borrow_mut() = Some(win.clone());
-                    {
-                        let bd = Rc::downgrade(&b);
-                        win.connect_destroy(move |_| { if let Some(b) = bd.upgrade() { b.text_win.borrow_mut().take(); } });
-                    }
-                    let entry = gtk::Entry::new();
-                    entry.set_placeholder_text(Some("Text, dann Eingabe (Esc = abbrechen)"));
-                    entry.set_width_chars(28);
-                    entry.set_margin_top(6); entry.set_margin_bottom(6); entry.set_margin_start(6); entry.set_margin_end(6);
-                    win.set_child(Some(&entry));
-                    let maxx = (b.area.width() - 320).max(0);
-                    place_input(&win, Some((x as i32).min(maxx)), None, y as i32 - 20);
-                    let bd2 = Rc::downgrade(&b);
-                    let ww = win.clone();
-                    entry.connect_activate(move |e| {
-                        let t = e.text().to_string();
-                        if let Some(b) = bd2.upgrade() {
-                            if !t.trim().is_empty() {
-                                let mut m = Map::new();
-                                m.insert("type".into(), json!("text"));
-                                m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
-                                m.insert("text".into(), json!(t));
-                                // freier Text ohne Hintergrund, dunkler Rand macht ihn lesbar
-                                m.insert("size".into(), json!(0.04));
-                                m.insert("color".into(), json!(b.color()));
-                                b.add(m);
-                            }
-                        }
-                        ww.destroy();
-                    });
-                    let keys = gtk::EventControllerKey::new();
-                    let ww = win.clone();
-                    keys.connect_key_pressed(move |_, k, _, _| {
-                        if k == gdk::Key::Escape { ww.destroy(); glib::Propagation::Stop } else { glib::Propagation::Proceed }
-                    });
-                    win.add_controller(keys);
-                    win.present();
-                    entry.grab_focus();
+                    // in einer Karte die Zeile bearbeiten, auf einem Text diesen, sonst neuer Text
+                    if let Some(id) = b.card_at(p) { if b.start_edit_at(&id, p) { return; } }
+                    let txt = b.objects.borrow().iter().rev().filter(|o| fs(&o.1, "type") == "text")
+                        .find(|o| obj_bbox(&o.1).map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false)).map(|o| o.0.clone());
+                    if let Some(id) = txt { b.start_edit_at(&id, p); return; }
+                    b.start_text(p);
                 }
                 _ => {}
             }
@@ -1611,6 +1390,7 @@ pub fn run(args: &[String]) -> i32 {
         let bd = Rc::downgrade(&board);
         keys.connect_key_pressed(move |_, key, _, state| {
             let Some(b) = bd.upgrade() else { return glib::Propagation::Proceed };
+            if b.edit_key(key, state) { return glib::Propagation::Stop; }
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
             let stop = |b: &Rc<Board>| { b.area.queue_draw(); glib::Propagation::Stop };
@@ -1725,6 +1505,8 @@ pub fn run(args: &[String]) -> i32 {
         glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || { if let Some(b) = bd.upgrade() { b.set_drawing(draw); } });
     }
     emit(&json!({"op": "bereit"}));
+    // Kennzeichen für den Editor: die Zeichnungen sind im Bildschirmvideo zu sehen
+    emit(&json!({"op": "start", "im_bild": true, "monitor": opts.monitor, "version": crate::VERSION}));
     main_loop.run();
     0
 }
@@ -1767,11 +1549,12 @@ fn handle_points(r: &[f64; 4]) -> [(f64, f64); 8] {
 
 /// Kartenzeilen ohne Kennzeichnungen; `# Titel` wird beim Einfügen in eine andere Karte zum Abschnitt
 fn card_lines(text: &str) -> (Vec<String>, Vec<String>) {
+    // gleiche Einteilung wie annot::card_parse: `@…` sind Kennzeichnungen, sonst jede nicht leere Zeile ein Eintrag
     let (mut tags, mut lines) = (Vec::new(), Vec::new());
     for l in text.lines() {
-        let t = l.trim_end();
+        let t = l.trim();
         if t.is_empty() { continue; }
-        if t.starts_with('@') && !t.contains(' ') { tags.push(t.to_string()); } else { lines.push(t.to_string()); }
+        if t.starts_with('@') { tags.push(t.to_string()); } else { lines.push(t.to_string()); }
     }
     (tags, lines)
 }
@@ -2190,13 +1973,7 @@ impl Board {
         self.follow_arrows(&all, true);
     }
     /// Auswahl geändert: ist eine Karte gewählt, zeigt das Kartenfeld sie an
-    fn sel_changed(&self) {
-        let s = self.sel.borrow().clone();
-        if s.len() == 1 && self.get(&s[0]).map(|v| fs(&v, "type") == "card").unwrap_or(false) {
-            let f = self.card_load.borrow().clone();
-            if let Some(f) = f { f(s[0].clone()); }
-        }
-    }
+    fn sel_changed(&self) {}
 
     /// Auswahl, Griffe, Hilfslinien, Auswahlrahmen und Einfügelinie zeichnen (nur auf der Ebene, nie im Video)
     fn draw_ui(&self, cr: &cairo::Context, w: f64, h: f64) {
@@ -2259,6 +2036,546 @@ impl Board {
     }
 }
 
+
+/// Kartentext aus Kennzeichnungen und Einträgen
+fn card_text(tags: &[String], lines: &[String]) -> String {
+    let mut t = String::new();
+    for x in tags.iter().chain(lines.iter()) { t.push_str(x); t.push('\n'); }
+    t
+}
+
+/// Bezeichnung eines Bausteins in der Leiste
+fn element_label(k: &str) -> &'static str {
+    match k { "card" => "Projektkarte", "head" => "Überschrift", "note" => "Notiz", "task" => "To-do", "img" => "Bild", "vid" => "Video", "link" => "Link", "file" => "Datei", "col" => "Farben", "con" => "Verbindung", _ => "Baustein" }
+}
+
+/// Bausteine und Symbole aus der Leiste ziehen: Solange die Maustaste gedrückt ist, gehen alle
+/// Bewegungen an die Leiste (auch außerhalb), daraus ergibt sich die Stelle auf der Zeichenfläche.
+/// Ein kurzer Klick ohne Ziehen ruft `on_click` auf.
+fn attach_drag(board: &Rc<Board>, w: &gtk::Widget, kind: String, on_click: Rc<dyn Fn()>) {
+    let g = gtk::GestureDrag::new();
+    g.set_button(gdk::BUTTON_PRIMARY);
+    let start = Rc::new(Cell::new((0.0, 0.0)));
+    { let st = start.clone(); g.connect_drag_begin(move |_, x, y| st.set((x, y))); }
+    {
+        let (bd, st, ww, k) = (Rc::downgrade(board), start.clone(), w.clone(), kind.clone());
+        g.connect_drag_update(move |_, dx, dy| {
+            let Some(b) = bd.upgrade() else { return };
+            if dx.hypot(dy) < 6.0 { return; }
+            let s = st.get();
+            let p = b.bar_to_canvas(&ww, (s.0 + dx, s.1 + dy));
+            *b.drop_hint.borrow_mut() = p.map(|p| (k.clone(), p));
+            b.area.queue_draw();
+        });
+    }
+    {
+        let (bd, st, ww) = (Rc::downgrade(board), start, w.clone());
+        g.connect_drag_end(move |_, dx, dy| {
+            let Some(b) = bd.upgrade() else { return };
+            b.drop_hint.borrow_mut().take();
+            b.area.queue_draw();
+            if dx.hypot(dy) < 6.0 { on_click(); return; }
+            let s = st.get();
+            if let Some(p) = b.bar_to_canvas(&ww, (s.0 + dx, s.1 + dy)) { b.drop_element(&kind, p); }
+        });
+    }
+    w.add_controller(g);
+}
+
+impl Board {
+    /// Punkt in einem Element der Leiste -> Stelle auf der Zeichenfläche (0..1); None über der Leiste selbst
+    fn bar_to_canvas(&self, w: &gtk::Widget, pt: (f64, f64)) -> Option<(f64, f64)> {
+        let q = w.compute_point(&self.bar, &gtk::graphene::Point::new(pt.0 as f32, pt.1 as f32))?;
+        let (bx, by) = (q.x() as f64, q.y() as f64);
+        let (bw, bh) = (self.bar.width() as f64, self.bar.height() as f64);
+        if bx >= 0.0 && by >= 0.0 && bx <= bw && by <= bh { return None; }
+        let (cw, ch) = self.size();
+        let o = self.opts.borrow();
+        let x0 = if o.right { cw - 10.0 - bw } else { 10.0 };
+        let (x, y) = ((x0 + bx) / cw, (o.top.max(0) as f64 + by) / ch);
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) { return None; }
+        Some((x, y))
+    }
+    /// oberste Karte unter dem Punkt
+    fn card_at(&self, p: (f64, f64)) -> Option<String> {
+        self.objects.borrow().iter().rev().filter(|o| fs(&o.1, "type") == "card")
+            .find(|o| f4(&o.1, "rect").map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false)).map(|o| o.0.clone())
+    }
+    /// Zeilen einer Karte in Pixeln: Rahmen (px), Grundschrift, Zeilen, Überschrift-Eintrag
+    fn card_geo(&self, id: &str) -> Option<([f64; 4], f64, Vec<crate::annot::CardRow>, Option<usize>)> {
+        let st = self.get(id)?;
+        let r = f4(&st, "rect")?;
+        let (w, h) = self.size();
+        let base = fnum(&st, "size", 0.02) * h;
+        let text = fs(&st, "text");
+        let (rows, _) = crate::annot::card_rows(&text, r[2] * w, base);
+        Some(([r[0] * w, r[1] * h, r[2] * w, r[3] * h], base, rows, crate::annot::card_parse(&text).title_src))
+    }
+    /// Eintrag der Karte unter dem Punkt
+    fn card_row_at(&self, id: &str, p: (f64, f64)) -> Option<usize> {
+        let (r, _, rows, _) = self.card_geo(id)?;
+        let (w, h) = self.size();
+        let ly = p.1 * h - r[1];
+        rows.iter().find(|row| ly >= row.y0 - 3.0 && ly <= row.y1 + 3.0).map(|row| row.item)
+    }
+    /// Einfügestelle in einer Karte: Eintrag, vor dem eingefügt wird, und Höhe der Linie (px ab Kartenoberkante)
+    fn card_insert_index(&self, id: &str, p: (f64, f64)) -> (usize, f64) {
+        let Some((r, base, rows, title)) = self.card_geo(id) else { return (0, 0.0) };
+        let (_, h) = self.size();
+        let n = self.get(id).map(|st| card_lines(&fs(&st, "text")).1.len()).unwrap_or(0);
+        let ly = p.1 * h - r[1];
+        let mut idx = n;
+        let mut y = rows.last().map(|x| x.y1).unwrap_or(base * 1.1);
+        for row in &rows {
+            if Some(row.item) == title { continue; }
+            if ly < (row.y0 + row.y1) / 2.0 { idx = row.item; y = row.y0; break; }
+        }
+        if let Some(t) = title {
+            if idx <= t { idx = t + 1; y = rows.iter().find(|x| x.item == t).map(|x| x.y1).unwrap_or(y); }
+        }
+        (idx, y)
+    }
+    /// Kartentext nur hier ändern (ohne Meldung), Höhe anpassen – für die laufende Eingabe
+    fn card_set_local(&self, id: &str, text: &str) {
+        let (w, h) = self.size();
+        let mut objs = self.objects.borrow_mut();
+        let Some(o) = objs.iter_mut().find(|o| o.0 == id) else { return };
+        let Some(r) = f4(&o.1, "rect") else { return };
+        let hpx = crate::annot::card_height_plain(text, r[2] * w, fnum(&o.1, "size", 0.02) * h);
+        if let Some(m) = o.1.as_object_mut() {
+            m.insert("text".into(), json!(text));
+            m.insert("rect".into(), json!([r[0], r[1], r[2], r5(hpx / h)]));
+        }
+    }
+    /// Objekt hier auf einen früheren Stand setzen (ohne Meldung)
+    fn restore_local(&self, id: &str, st: Value) {
+        if let Some(o) = self.objects.borrow_mut().iter_mut().find(|o| o.0 == id) { o.1 = st; }
+    }
+    /// neue Projektkarte, oben links bei `tl` (0..1)
+    fn new_card(self: &Rc<Self>, tl: (f64, f64), text: &str) -> String {
+        let (sw, sh) = self.size();
+        let (wf, size) = (0.22, 0.02);
+        let hf = crate::annot::card_height_plain(text, wf * sw, size * sh) / sh;
+        let (x, y) = ((tl.0).clamp(0.0, 1.0 - wf), (tl.1).clamp(0.0, (1.0 - hf).max(0.0)));
+        let mut m = Map::new();
+        m.insert("type".into(), json!("card"));
+        m.insert("text".into(), json!(text));
+        m.insert("size".into(), json!(size));
+        m.insert("color".into(), json!("#00e676"));
+        m.insert("rect".into(), json!([r5(x), r5(y), wf, r5(hf)]));
+        let id = self.add(m);
+        *self.sel.borrow_mut() = vec![id.clone()];
+        id
+    }
+    /// fertige Zeile in eine Karte einfügen (mit Rückgängig)
+    fn card_insert_line(&self, id: &str, idx: usize, line: &str) {
+        let Some(st) = self.get(id) else { return };
+        let (tags, mut lines) = card_lines(&fs(&st, "text"));
+        lines.insert(idx.min(lines.len()), line.to_string());
+        self.push_undo();
+        self.set_card_text(id, &card_text(&tags, &lines));
+    }
+    /// Baustein aus der Leiste an dieser Stelle ablegen: in die Karte darunter oder als neue Karte
+    fn drop_element(self: &Rc<Self>, kind: &str, p: (f64, f64)) {
+        self.commit_edit(false);
+        if !self.drawing.get() { self.set_drawing(true); }
+        if let Some(icon) = kind.strip_prefix("sym:") {
+            let mut m = Map::new();
+            m.insert("type".into(), json!("icon"));
+            m.insert("icon".into(), json!(icon));
+            m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
+            m.insert("size".into(), json!(0.07));
+            self.add(m);
+            return;
+        }
+        if kind == "card" {
+            let id = self.new_card((p.0 - 0.01, p.1 - 0.01), "# Projektkarte\n");
+            self.start_new_line(&id, 0, "card");
+            return;
+        }
+        let (id, idx) = match self.card_at(p) {
+            Some(id) => { let i = self.card_insert_index(&id, p).0; (id, i) }
+            None => (self.new_card((p.0 - 0.01, p.1 - 0.01), "# Projektkarte\n"), 1),
+        };
+        self.insert_element(&id, idx, kind);
+    }
+    /// Klick auf einen Baustein: in die gewählte Karte (ans Ende) oder in eine neue an freier Stelle
+    fn click_element(self: &Rc<Self>, kind: &str) {
+        self.commit_edit(false);
+        if !self.drawing.get() { self.set_drawing(true); }
+        let chosen = { let s = self.sel.borrow(); if s.len() == 1 { Some(s[0].clone()) } else { None } }
+            .filter(|i| self.get(i).map(|v| fs(&v, "type") == "card").unwrap_or(false));
+        let free = || {
+            let (sw, sh) = self.size();
+            let hf = crate::annot::card_height_plain("# Projektkarte\nNotiz\n", 0.22 * sw, 0.02 * sh) / sh;
+            let pref = if self.opts.borrow().right { (0.04, 0.08) } else { (0.74, 0.08) };
+            self.free_spot(pref, (0.22, hf))
+        };
+        if kind == "card" {
+            let id = self.new_card(free(), "# Projektkarte\n");
+            self.start_new_line(&id, 0, "card");
+            return;
+        }
+        let id = match chosen { Some(id) => id, None => self.new_card(free(), "# Projektkarte\n") };
+        let n = self.get(&id).map(|st| card_lines(&fs(&st, "text")).1.len()).unwrap_or(0);
+        self.insert_element(&id, n, kind);
+    }
+    /// Baustein in eine Karte einfügen und gleich bearbeiten (Bild, Video, Datei: Datei wählen)
+    fn insert_element(self: &Rc<Self>, id: &str, idx: usize, kind: &str) {
+        *self.sel.borrow_mut() = vec![id.to_string()];
+        if matches!(kind, "img" | "vid" | "file") { self.pick_file(id, idx, kind); return; }
+        let Some(st) = self.get(id) else { return };
+        let text = fs(&st, "text");
+        let (tags, mut lines) = card_lines(&text);
+        let has_title = lines.iter().any(|l| l.starts_with("# "));
+        let pre = prefix_of(kind, has_title);
+        let idx = idx.min(lines.len());
+        lines.insert(idx, format!("{pre}{}", placeholder(kind)));
+        self.card_set_local(id, &card_text(&tags, &lines));
+        *self.edit.borrow_mut() = Some(Edit {
+            target: EditTarget::Card { id: id.into(), item: idx, prefix: pre.into(), kind: kind.into(), new: true },
+            text: String::new(), caret: 0, orig: Some((text, st)),
+        });
+        self.area.queue_draw();
+    }
+    /// vorhandene Zeile einer neuen Karte (Überschrift „Projektkarte“) sofort bearbeiten
+    fn start_new_line(&self, id: &str, item: usize, kind: &str) {
+        let Some(st) = self.get(id) else { return };
+        let text = fs(&st, "text");
+        let (_, lines) = card_lines(&text);
+        let Some(l) = lines.get(item) else { return };
+        let (prefix, _, _) = split_line(l);
+        *self.edit.borrow_mut() = Some(Edit {
+            target: EditTarget::Card { id: id.into(), item, prefix, kind: kind.into(), new: true },
+            text: String::new(), caret: 0, orig: Some((text, st)),
+        });
+        self.area.queue_draw();
+    }
+    /// Bild, Video oder Datei wählen und als Zeile einfügen
+    fn pick_file(self: &Rc<Self>, id: &str, idx: usize, kind: &str) {
+        let was = self.drawing.get();
+        // während der Auswahl klickt die Maus durch, damit der Dialog bedienbar ist
+        self.set_drawing(false);
+        let d = gtk::FileDialog::new();
+        d.set_title(match kind { "img" => "Bild für die Karte", "vid" => "Video für die Karte", _ => "Datei für die Karte" });
+        if kind != "file" {
+            let f = gtk::FileFilter::new();
+            f.set_name(Some(if kind == "img" { "Bilder" } else { "Videos" }));
+            f.add_mime_type(if kind == "img" { "image/*" } else { "video/*" });
+            let list = gio::ListStore::new::<gtk::FileFilter>();
+            list.append(&f);
+            d.set_filters(Some(&list));
+        }
+        let (bd, id, kind) = (Rc::downgrade(self), id.to_string(), kind.to_string());
+        d.open(None::<&gtk::Window>, gio::Cancellable::NONE, move |r| {
+            let Some(b) = bd.upgrade() else { return };
+            if was { b.set_drawing(true); }
+            let Ok(f) = r else { return };
+            let Some(path) = f.path() else { return };
+            b.card_insert_line(&id, idx, &format!("{}{}", prefix_of(&kind, true), path.display()));
+        });
+    }
+
+    /// Doppelklick bzw. Text-Werkzeug: Zeile einer Karte oder einen Text bearbeiten
+    fn start_edit_at(&self, id: &str, p: (f64, f64)) -> bool {
+        let Some(st) = self.get(id) else { return false };
+        match fs(&st, "type").as_str() {
+            "card" => {
+                let Some(item) = self.card_row_at(id, p) else { return false };
+                let text = fs(&st, "text");
+                let (_, lines) = card_lines(&text);
+                let Some(l) = lines.get(item) else { return false };
+                let (prefix, content, kind) = split_line(l);
+                let caret = content.len();
+                *self.edit.borrow_mut() = Some(Edit { target: EditTarget::Card { id: id.into(), item, prefix, kind: kind.into(), new: false }, text: content, caret, orig: Some((text, st)) });
+                *self.sel.borrow_mut() = vec![id.to_string()];
+            }
+            "text" => {
+                let t = fs(&st, "text");
+                let caret = t.len();
+                *self.edit.borrow_mut() = Some(Edit { target: EditTarget::Text(id.into()), text: t, caret, orig: None });
+                self.sel.borrow_mut().clear();
+            }
+            _ => return false,
+        }
+        self.area.queue_draw();
+        true
+    }
+    fn start_text(&self, p: (f64, f64)) {
+        *self.edit.borrow_mut() = Some(Edit { target: EditTarget::NewText(p), text: String::new(), caret: 0, orig: None });
+        self.area.queue_draw();
+    }
+    /// Eingabe abschließen; `cont`: mit Enter beendet (bei Aufgaben folgt gleich die nächste)
+    fn commit_edit(self: &Rc<Self>, cont: bool) {
+        let Some(e) = self.edit.borrow_mut().take() else { return };
+        match e.target {
+            EditTarget::NewText(p) => {
+                if !e.text.trim().is_empty() {
+                    let mut m = Map::new();
+                    m.insert("type".into(), json!("text"));
+                    m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
+                    m.insert("text".into(), json!(e.text.trim_end()));
+                    m.insert("size".into(), json!(0.04));
+                    m.insert("color".into(), json!(self.color()));
+                    self.add(m);
+                }
+            }
+            EditTarget::Text(id) => {
+                let old = self.get(&id).map(|v| fs(&v, "text")).unwrap_or_default();
+                if e.text.trim().is_empty() { self.remove(&id); }
+                else if e.text != old {
+                    self.push_undo();
+                    let mut m = Map::new();
+                    m.insert("text".into(), json!(e.text.trim_end()));
+                    self.update(&id, m);
+                }
+            }
+            EditTarget::Card { id, item, prefix, kind, .. } => {
+                let Some((otext, ost)) = e.orig else { return };
+                let cur = self.get(&id).map(|v| fs(&v, "text")).unwrap_or_default();
+                // erst den alten Stand zurück, damit Rückgängig ihn kennt
+                self.restore_local(&id, ost);
+                let (tags, mut lines) = card_lines(&cur);
+                let content = e.text.replace('\n', " ").trim().to_string();
+                if item < lines.len() {
+                    if content.is_empty() {
+                        if kind == "card" { lines[item] = "# Projektkarte".into(); } else { lines.remove(item); }
+                    } else {
+                        lines[item] = format!("{prefix}{content}");
+                    }
+                }
+                let text = card_text(&tags, &lines);
+                if text != otext { self.push_undo(); self.set_card_text(&id, &text); }
+                self.follow_arrows(&[id.clone()], true);
+                // To-do-Liste: Enter legt gleich die nächste Aufgabe an
+                if cont && kind == "task" && !content.is_empty() { self.insert_element(&id, item + 1, "task"); }
+            }
+        }
+        self.area.queue_draw();
+    }
+    fn cancel_edit(&self) {
+        let Some(e) = self.edit.borrow_mut().take() else { return };
+        if let (EditTarget::Card { id, .. }, Some((_, ost))) = (&e.target, e.orig) { self.restore_local(id, ost); }
+        self.area.queue_draw();
+    }
+    /// Eingabe geändert: Karte zeigt den Stand gleich an (Höhe wächst mit)
+    fn edit_changed(&self) {
+        let e = self.edit.borrow().clone();
+        if let Some(Edit { target: EditTarget::Card { id, item, prefix, kind, .. }, text, .. }) = e {
+            let Some(st) = self.get(&id) else { return };
+            let (tags, mut lines) = card_lines(&fs(&st, "text"));
+            if let Some(l) = lines.get_mut(item) {
+                let c = text.replace('\n', " ");
+                *l = format!("{prefix}{}", if c.trim().is_empty() { placeholder(&kind).to_string() } else { c });
+            }
+            self.card_set_local(&id, &card_text(&tags, &lines));
+        }
+        self.area.queue_draw();
+    }
+    fn edit_insert(&self, s: &str) {
+        {
+            let mut g = self.edit.borrow_mut();
+            let Some(e) = g.as_mut() else { return };
+            let card = matches!(e.target, EditTarget::Card { .. });
+            let s: String = if card { s.replace(['\n', '\r'], " ") } else { s.to_string() };
+            e.text.insert_str(e.caret, &s);
+            e.caret += s.len();
+        }
+        self.edit_changed();
+    }
+    /// Taste während der Eingabe; true = verarbeitet
+    fn edit_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        if self.edit.borrow().is_none() { return false; }
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let free_text = matches!(self.edit.borrow().as_ref().map(|e| &e.target), Some(EditTarget::NewText(_)) | Some(EditTarget::Text(_)));
+        match key {
+            gdk::Key::Escape => { self.cancel_edit(); return true; }
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
+                if shift && free_text { self.edit_insert("\n"); } else { self.commit_edit(true); }
+                return true;
+            }
+            gdk::Key::Tab => { self.commit_edit(false); return true; }
+            _ => {}
+        }
+        let moved = {
+            let mut g = self.edit.borrow_mut();
+            let e = g.as_mut().unwrap();
+            let prev = e.text[..e.caret].chars().next_back().map(|c| e.caret - c.len_utf8());
+            let next = e.text[e.caret..].chars().next().map(|c| e.caret + c.len_utf8());
+            match key {
+                gdk::Key::BackSpace => { if let Some(p) = prev { e.text.replace_range(p..e.caret, ""); e.caret = p; } Some(true) }
+                gdk::Key::Delete | gdk::Key::KP_Delete => { if let Some(n) = next { e.text.replace_range(e.caret..n, ""); } Some(true) }
+                gdk::Key::Left | gdk::Key::KP_Left => { if let Some(p) = prev { e.caret = p; } Some(false) }
+                gdk::Key::Right | gdk::Key::KP_Right => { if let Some(n) = next { e.caret = n; } Some(false) }
+                gdk::Key::Home | gdk::Key::KP_Home => { e.caret = 0; Some(false) }
+                gdk::Key::End | gdk::Key::KP_End => { e.caret = e.text.len(); Some(false) }
+                _ => None,
+            }
+        };
+        if let Some(changed) = moved { if changed { self.edit_changed(); } else { self.area.queue_draw(); } return true; }
+        if ctrl {
+            if key == gdk::Key::v || key == gdk::Key::V {
+                let bd = Rc::downgrade(self);
+                gtk::prelude::WidgetExt::display(&self.canvas).clipboard().read_text_async(gio::Cancellable::NONE, move |r: Result<Option<glib::GString>, glib::Error>| {
+                    if let (Some(b), Ok(Some(t))) = (bd.upgrade(), r) { b.edit_insert(t.as_str()); }
+                });
+            }
+            return true;
+        }
+        if let Some(c) = key.to_unicode() {
+            if !c.is_control() { let mut buf = [0u8; 4]; self.edit_insert(c.encode_utf8(&mut buf)); }
+        }
+        true
+    }
+    /// Kästchen einer Aufgabe unter dem Punkt abhaken (oder den Haken entfernen)
+    fn toggle_check_at(&self, p: (f64, f64)) -> bool {
+        let Some(id) = self.card_at(p) else { return false };
+        let Some((r, _, rows, _)) = self.card_geo(&id) else { return false };
+        let (w, h) = self.size();
+        let (lx, ly) = (p.0 * w - r[0], p.1 * h - r[1]);
+        for row in rows {
+            let Some(c) = row.check else { continue };
+            let m = 6.0;
+            if lx < c[0] - m || lx > c[0] + c[2] + m || ly < c[1] - m || ly > c[1] + c[2] + m { continue; }
+            let Some(st) = self.get(&id) else { return false };
+            let (tags, mut lines) = card_lines(&fs(&st, "text"));
+            let Some(l) = lines.get_mut(row.item) else { return false };
+            if let Some(rest) = l.strip_prefix("[ ]") { *l = format!("[x]{rest}"); }
+            else if let Some(rest) = l.strip_prefix("[x]").or_else(|| l.strip_prefix("[X]")) { *l = format!("[ ]{rest}"); }
+            else { return false; }
+            self.push_undo();
+            self.set_card_text(&id, &card_text(&tags, &lines));
+            return true;
+        }
+        false
+    }
+    /// neuer Abschnitt: Stand festhalten, Tafel leeren (im Editor eine Kapitelmarke)
+    fn new_section(self: &Rc<Self>) {
+        self.commit_edit(false);
+        let n = self.section.get() + 1;
+        self.section.set(n);
+        let mut line = json!({"op": "abschnitt", "n": n});
+        if !self.monitor().is_empty() { line["monitor"] = json!(self.monitor()); }
+        emit(&line);
+        self.clear();
+        self.undo_stack.borrow_mut().clear();
+        self.redo_stack.borrow_mut().clear();
+    }
+
+    /// Eingabefeld, Vorschau beim Ziehen aus der Leiste
+    fn draw_edit(&self, cr: &cairo::Context, w: f64, h: f64) {
+        let lay = |t: &str, size: f64, bold: bool, width: Option<f64>| {
+            let l = pangocairo::functions::create_layout(cr);
+            let mut fd = gtk::pango::FontDescription::from_string(if bold { "Inter, Sans Bold" } else { "Inter, Sans" });
+            if bold { fd.set_weight(gtk::pango::Weight::Bold); }
+            fd.set_absolute_size(size.max(4.0) * gtk::pango::SCALE as f64);
+            l.set_font_description(Some(&fd));
+            if let Some(wd) = width { l.set_width((wd * gtk::pango::SCALE as f64) as i32); l.set_wrap(gtk::pango::WrapMode::WordChar); }
+            l.set_text(t);
+            l
+        };
+        // dunkelgrau hinterlegt, damit der Text beim Tippen auf jedem Hintergrund lesbar ist
+        let bg = |x: f64, y: f64, bw: f64, bh: f64, r: f64| {
+            crate::ui::rounded_rect(cr, x, y, bw, bh, r);
+            cr.set_source_rgba(0.16, 0.18, 0.20, 0.96);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(0.0, 0.902, 0.463, 0.9);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        };
+        let caret = |l: &gtk::pango::Layout, x: f64, y: f64, idx: usize| {
+            let pos = l.index_to_pos(idx as i32);
+            let s = gtk::pango::SCALE as f64;
+            cr.set_source_rgb(0.0, 0.902, 0.463);
+            cr.rectangle(x + pos.x() as f64 / s, y + pos.y() as f64 / s, 2.0, (pos.height() as f64 / s).max(8.0));
+            let _ = cr.fill();
+        };
+        if let Some(e) = self.edit.borrow().as_ref() {
+            match &e.target {
+                EditTarget::NewText(_) | EditTarget::Text(_) => {
+                    let (p, size, c) = match &e.target {
+                        EditTarget::NewText(p) => (*p, 0.04, self.color()),
+                        EditTarget::Text(id) => match self.get(id) { Some(st) => (f2(&st, "pos").unwrap_or((0.1, 0.1)), fnum(&st, "size", 0.04), fs(&st, "color")), None => return },
+                        _ => unreachable!(),
+                    };
+                    let size = size * h;
+                    let empty = e.text.is_empty();
+                    let l = lay(if empty { "Text eingeben …" } else { &e.text }, size, true, None);
+                    let (tw, th) = l.pixel_size();
+                    let pad = size * 0.25;
+                    let (x, y) = (p.0 * w, p.1 * h);
+                    bg(x - pad, y - pad * 0.6, tw as f64 + pad * 2.0, th as f64 + pad * 1.2, size * 0.2);
+                    let k = col(&c);
+                    if empty { cr.set_source_rgba(1.0, 1.0, 1.0, 0.45); } else { cr.set_source_rgba(k.0, k.1, k.2, 1.0); }
+                    cr.move_to(x, y);
+                    pangocairo::functions::show_layout(cr, &l);
+                    caret(&l, x, y, if empty { 0 } else { e.caret });
+                }
+                EditTarget::Card { id, item, prefix, kind, .. } => {
+                    let Some((r, base, rows, title)) = self.card_geo(id) else { return };
+                    let Some(row) = rows.iter().find(|x| x.item == *item) else { return };
+                    let pad = base * 1.1;
+                    let (size, bold) = if Some(*item) == title { (base * 1.55, true) } else if prefix.starts_with('#') { (base * 1.05, true) } else { (base * 0.95, false) };
+                    let off = if row.check.is_some() { base * 1.15 + base * 0.6 } else { 0.0 };
+                    let x = r[0] + pad + off;
+                    let wd = r[2] - pad * 2.0 - off;
+                    let empty = e.text.is_empty();
+                    let l = lay(if empty { placeholder(kind) } else { &e.text }, size, bold, Some(wd));
+                    let th = l.pixel_size().1 as f64;
+                    let y = r[1] + row.y0;
+                    bg(x - base * 0.35, y - base * 0.2, wd + base * 0.7, (row.y1 - row.y0).max(th) + base * 0.4, base * 0.3);
+                    if empty { cr.set_source_rgba(1.0, 1.0, 1.0, 0.4); } else { cr.set_source_rgb(0.961, 0.973, 0.98); }
+                    cr.move_to(x, y);
+                    pangocairo::functions::show_layout(cr, &l);
+                    caret(&l, x, y, if empty { 0 } else { e.caret });
+                }
+            }
+        }
+        if let Some((kind, p)) = self.drop_hint.borrow().clone() {
+            // Einfügelinie in der Karte unter dem Zeiger
+            if !kind.starts_with("sym:") && kind != "card" {
+                if let Some(id) = self.card_at(p) {
+                    if let Some((r, base, ..)) = self.card_geo(&id) {
+                        let (_, y) = self.card_insert_index(&id, p);
+                        let yy = r[1] + y;
+                        crate::ui::rounded_rect(cr, r[0] - 3.0, r[1] - 3.0, r[2] + 6.0, r[3] + 6.0, base * 0.7);
+                        cr.set_source_rgba(0.0, 0.902, 0.463, 0.9);
+                        cr.set_line_width(2.0);
+                        let _ = cr.stroke();
+                        cr.set_line_width(3.0);
+                        cr.move_to(r[0] + base * 0.8, yy);
+                        cr.line_to(r[0] + r[2] - base * 0.8, yy);
+                        let _ = cr.stroke();
+                        for xx in [r[0] + base * 0.8, r[0] + r[2] - base * 0.8] { cr.arc(xx, yy, 4.0, 0.0, std::f64::consts::TAU); let _ = cr.fill(); }
+                    }
+                }
+            }
+            let (x, y) = (p.0 * w, p.1 * h);
+            if let Some(icon) = kind.strip_prefix("sym:") {
+                if let Some(s) = icon_surface(icon) {
+                    let d = 0.07 * h;
+                    let _ = cr.save();
+                    cr.translate(x - d / 2.0, y - d / 2.0);
+                    cr.scale(d / s.width() as f64, d / s.height() as f64);
+                    let _ = cr.set_source_surface(&s, 0.0, 0.0);
+                    let _ = cr.paint_with_alpha(0.7);
+                    let _ = cr.restore();
+                }
+            } else {
+                let l = lay(&format!("+ {}", element_label(&kind)), 14.0, true, None);
+                let (tw, th) = l.pixel_size();
+                crate::ui::rounded_rect(cr, x + 10.0, y + 8.0, tw as f64 + 16.0, th as f64 + 10.0, 8.0);
+                cr.set_source_rgba(0.0, 0.902, 0.463, 0.95);
+                let _ = cr.fill();
+                cr.set_source_rgb(0.016, 0.075, 0.094);
+                cr.move_to(x + 18.0, y + 13.0);
+                pangocairo::functions::show_layout(cr, &l);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2267,5 +2584,35 @@ mod tests {
         let o = Opts { monitor: "DP-1".into(), right: true, top: 222, color: "#00e676".into(), width: 2, fade: 5.0, draw: true, prefix: "b".into() };
         let b = Opts::from_args(&o.to_args());
         assert_eq!((b.monitor.as_str(), b.right, b.top, b.color.as_str(), b.width, b.fade, b.draw), ("DP-1", true, 222, "#00e676", 2, 5.0, true));
+    }
+    #[test]
+    fn kartenzeilen() {
+        assert_eq!(split_line("[ ] Folien"), ("[ ] ".to_string(), "Folien".to_string(), "task"));
+        assert_eq!(split_line("Link: https://x.de"), ("Link: ".to_string(), "https://x.de".to_string(), "link"));
+        assert_eq!(split_line("# Titel").2, "head");
+        assert_eq!(split_line("frei").0, "");
+        let text = "@Privat\n# Titel\nNotiz\n[ ] A\n[x] B\n";
+        let c = crate::annot::card_parse(text);
+        assert_eq!(c.title_src, Some(0));
+        assert_eq!(c.src, vec![1, 2, 3]);
+        let (tags, lines) = card_lines(text);
+        assert_eq!(tags, vec!["@Privat"]);
+        assert_eq!(lines.len(), 4);
+        let (rows, total) = crate::annot::card_rows(text, 300.0, 20.0);
+        assert_eq!(rows.iter().map(|r| r.item).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        assert!(rows[2].check.is_some() && rows[1].check.is_none());
+        assert!(rows.windows(2).all(|w| w[0].y1 <= w[1].y0 + 1e-6) && total > rows[3].y1);
+        assert_eq!(card_text(&tags, &lines), text);
+    }
+    #[test]
+    fn abschnitte_als_marken() {
+        let lines: Vec<Value> = vec![
+            json!({"op": "start", "t": 0, "im_bild": true}),
+            json!({"op": "add", "t": 2000, "id": "w1", "type": "rect"}),
+            json!({"op": "abschnitt", "t": 9000, "n": 2}),
+            json!({"op": "clear", "t": 9000}),
+        ];
+        let m = crate::ops::section_marks(&lines, 1.0);
+        assert_eq!(m.iter().map(|x| (x.label.as_str(), (x.t * 10.0).round() / 10.0)).collect::<Vec<_>>(), vec![("Abschnitt 1", 3.0), ("Abschnitt 2", 10.0)]);
     }
 }

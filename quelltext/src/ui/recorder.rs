@@ -1290,14 +1290,14 @@ impl RecorderUi {
         let procs: Vec<WbProc> = self.wb.borrow_mut().drain(..).collect();
         let mut written = None;
         for mut w in procs {
-        drop(w.stdin.take());
-        for _ in 0..10 {
-            if matches!(w.child.try_wait(), Ok(Some(_))) { break; }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        let _ = w.child.kill();
-        let _ = w.child.wait();
-        if w.count > 0 { written = w.file.parent().map(|d| d.to_path_buf()); }
+            drop(w.stdin.take());
+            for _ in 0..10 {
+                if matches!(w.child.try_wait(), Ok(Some(_))) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let _ = w.child.kill();
+            let _ = w.child.wait();
+            if w.count > 0 { written = w.file.parent().map(|d| d.to_path_buf()); }
         }
         if let Some(dir) = written { let _ = crate::wsrec::write_own_manifest(&dir); }
     }

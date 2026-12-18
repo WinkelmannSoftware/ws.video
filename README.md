@@ -52,6 +52,10 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Editor-Aufteilung ab 0.18.1
+
+Linke Leiste, Vorschau, rechte Leiste und Zeitleiste sind durch Teiler getrennt, die man mit der Maus zieht. Ohne Ziehen passt sich die Aufteilung dem Fenster an: Auf großen Bildschirmen werden die Leisten breiter und die Zeitleiste höher. Gezogene Größen merkt sich WS.Video für das nächste Mal (`ed_left`, `ed_right`, `ed_bottom` in `~/.config/ws-video/einstellungen.json`, 0 = automatisch). Die Liste „Anmerkungen“ rollt jetzt; vorher machte sie das Fenster höher als den Bildschirm und schob die Zeitleiste hinaus.
+
 ### Whiteboard ab 0.18.0
 
 - **Was du zeichnest, ist im Video zu sehen.** Hyprland kann eine Ebene nur vom Mitfilmen ausnehmen, indem es sie im Bild schwarz übermalt; die Zeichenebene bedeckt den ganzen Monitor, deshalb waren Aufnahmen und Bildschirmfotos bis 0.17.0 schwarz, solange Zeichnen an war. Die Ebene heißt jetzt `ws-video-tafel` und hat keine solche Regel mehr.

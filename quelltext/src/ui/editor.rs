@@ -49,6 +49,86 @@ enum BgResult {
     Audio(String, Option<crate::audiofx::Profile>),
 }
 
+/// Mindesthöhe der Zeitleiste (Werkzeugzeile, Lineal, eine Spur)
+const BOTTOM_MIN: i32 = 150;
+
+/// Die drei Teiler des Editors: linke Leiste | Vorschau | rechte Leiste, darunter die Zeitleiste.
+/// Solange man keinen Teiler zieht, richten sich die Größen nach dem Fenster: Auf großen
+/// Bildschirmen werden die Leisten breiter und die Zeitleiste höher. Zieht man einen Teiler,
+/// merkt sich WS.Video die Größe für das nächste Mal (Einstellungen ed_left, ed_right, ed_bottom).
+fn setup_layout(app: &Rc<App>, vpaned: &gtk::Paned, outer: &gtk::Paned, inner: &gtk::Paned) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part { Left, Right, Bottom }
+    // Größe des Teils, den der Teiler steuert (die anderen Teile nehmen den Rest)
+    fn part_size(p: &gtk::Paned, part: Part) -> i32 {
+        match part {
+            Part::Left => p.position(),
+            Part::Right => p.width() - p.position() - 1,
+            Part::Bottom => p.height() - p.position() - 1,
+        }
+    }
+    for (p, part) in [(outer, Part::Left), (inner, Part::Right), (vpaned, Part::Bottom)] {
+        // zuletzt selbst gesetzte Position: Weicht sie nach dem Loslassen der Maus ab, hat man gezogen
+        let applied = Rc::new(Cell::new(i32::MIN));
+        let apply = {
+            let (app, applied) = (Rc::downgrade(app), applied.clone());
+            move |p: &gtk::Paned| {
+                let Some(app) = app.upgrade() else { return };
+                let (w, h) = (p.width(), p.height());
+                if w <= 1 || h <= 1 { return; }
+                let win_w = p.root().map(|r| r.width()).filter(|&v| v > 0).unwrap_or(w) as f64;
+                let st = app.settings.borrow();
+                let pos = match part {
+                    Part::Left => {
+                        if st.ed_left > 0 { st.ed_left } else { ((win_w * 0.13) as i32).min(420) }
+                    }
+                    Part::Right => {
+                        let v = if st.ed_right > 0 { st.ed_right } else { (win_w * 0.14) as i32 };
+                        let max = if st.ed_right > 0 { w - 400 } else { 460 };
+                        w - 1 - v.clamp(props::PANEL_W, max.max(props::PANEL_W))
+                    }
+                    Part::Bottom => {
+                        let v = if st.ed_bottom > 0 { st.ed_bottom } else { (h as f64 * 0.34) as i32 };
+                        let max = if st.ed_bottom > 0 { h - 260 } else { 700 };
+                        h - 1 - v.clamp(BOTTOM_MIN, max.max(BOTTOM_MIN))
+                    }
+                };
+                // nie kleiner als der Inhalt einer Seite es erlaubt
+                let pos = pos.clamp(p.min_position(), p.max_position().max(p.min_position()));
+                applied.set(pos);
+                if pos != p.position() { p.set_position(pos); }
+            }
+        };
+        // nach jeder Größenänderung (Fenster, andere Teiler) neu einpassen
+        let ap = apply.clone();
+        p.connect_notify_local(Some("max-position"), move |p, _| {
+            let (p, ap) = (p.clone(), ap.clone());
+            glib::idle_add_local_once(move || ap(&p));
+        });
+        p.connect_map(move |p| { let (p, ap) = (p.clone(), apply.clone()); glib::idle_add_local_once(move || ap(&p)); });
+        // Teiler gezogen: Größe merken
+        let lc = gtk::EventControllerLegacy::new();
+        lc.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (app, pw) = (Rc::downgrade(app), p.downgrade());
+        lc.connect_event(move |_, ev| {
+            if ev.event_type() == gdk::EventType::ButtonRelease {
+                let (app, pw, applied) = (app.clone(), pw.clone(), applied.clone());
+                glib::idle_add_local_once(move || {
+                    let (Some(app), Some(p)) = (app.upgrade(), pw.upgrade()) else { return };
+                    if applied.get() == i32::MIN || (p.position() - applied.get()).abs() <= 1 { return; }
+                    applied.set(p.position());
+                    let v = part_size(&p, part);
+                    let mut st = app.settings.borrow_mut();
+                    match part { Part::Left => st.ed_left = v, Part::Right => st.ed_right = v, Part::Bottom => st.ed_bottom = v }
+                    st.save();
+                });
+            }
+            glib::Propagation::Proceed
+        });
+        p.add_controller(lc);
+    }
+}
+
 pub struct Editor {
     pub app: Weak<App>,
     pub root: gtk::Box,
@@ -242,7 +322,11 @@ impl Editor {
             sym_btns.push((b, id));
         }
         ann_page.append(&sym_grid);
-        lstack.add_titled(&ann_page, Some("ann"), "Anmerkungen");
+        ann_page.set_margin_bottom(8);
+        // rollbar wie die anderen Seiten: Sonst bestimmt die lange Liste die Mindesthöhe des
+        // ganzen Fensters und schiebt die Zeitleiste unten aus dem Bildschirm.
+        let ann_sc = gtk::ScrolledWindow::builder().child(&ann_page).hscrollbar_policy(gtk::PolicyType::Never).build();
+        lstack.add_titled(&ann_sc, Some("ann"), "Anmerkungen");
 
         // Weitere Kategorien: Schaltflächen, die auf den ausgewählten Clip wirken
         let mut action_btns: Vec<(gtk::Button, &'static str)> = Vec::new();
@@ -496,21 +580,35 @@ impl Editor {
             });
             right.add_controller(sc);
         }
-        // feste Breite, die sich nicht mit der Vorschau um den freien Platz streitet
+        // Mindestbreite; breiter wird die Leiste über den Teiler (oder automatisch auf großen Bildschirmen).
+        // Beim Ändern der Fenstergröße behält sie ihre Breite, nur die Vorschau wächst mit.
         right.set_size_request(super::props::PANEL_W, -1);
         right.set_hexpand(false);
-        let left_wrap = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vscrollbar_policy(gtk::PolicyType::Never).child(&left).build();
+        // Never: Die Leiste lässt sich nur so schmal ziehen, wie ihr Inhalt es erlaubt (nichts wird abgeschnitten).
+        let left_wrap = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Never).child(&left).build();
         left_wrap.add_css_class("ws-panel");
-        left_wrap.set_size_request(310, -1);
         left_wrap.set_hexpand(false);
 
+        // Vorschau | rechte Leiste
+        let inner = gtk::Paned::new(gtk::Orientation::Horizontal);
+        inner.set_start_child(Some(&center));
+        inner.set_end_child(Some(&right));
+        inner.set_resize_start_child(true);
+        inner.set_resize_end_child(false);
+        inner.set_shrink_start_child(false);
+        inner.set_shrink_end_child(false);
+        // linke Leiste | Rest
+        let outer = gtk::Paned::new(gtk::Orientation::Horizontal);
+        outer.set_start_child(Some(&left_wrap));
+        outer.set_end_child(Some(&inner));
+        outer.set_resize_start_child(false);
+        outer.set_resize_end_child(true);
+        outer.set_shrink_start_child(false);
+        outer.set_shrink_end_child(false);
+        outer.set_hexpand(true);
         let mid = hbox(0);
         mid.append(&rail);
-        mid.append(&left_wrap);
-        mid.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        mid.append(&center);
-        mid.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        mid.append(&right);
+        mid.append(&outer);
 
         // ---- Zeitleiste
         let tl_bar = hbox(6);
@@ -556,7 +654,7 @@ impl Editor {
         bottom.append(&tl_bar);
         bottom.append(&tl_area);
         bottom.append(&tl_scrollbar);
-        bottom.set_size_request(-1, 300);
+        bottom.set_size_request(-1, BOTTOM_MIN);
 
         let paned = gtk::Paned::new(gtk::Orientation::Vertical);
         paned.set_start_child(Some(&mid));
@@ -567,6 +665,19 @@ impl Editor {
         paned.set_shrink_end_child(false);
         paned.set_vexpand(true);
         root.append(&paned);
+        setup_layout(app, &paned, &outer, &inner);
+        if std::env::var_os("WS_DEBUG").is_some() {
+            // Mindestgrößen melden: Ist die Mitte höher als der Bildschirm, schiebt sie die Zeitleiste hinaus.
+            let (m, b, l, r, st) = (mid.clone(), bottom.clone(), left.clone(), right.clone(), lstack.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                let h = |w: &gtk::Widget| w.measure(gtk::Orientation::Vertical, -1).0;
+                let wd = |w: &gtk::Widget| w.measure(gtk::Orientation::Horizontal, -1).0;
+                eprintln!("Mindesthöhen: Mitte {} Zeitleiste {} links {} rechts {}", h(m.upcast_ref()), h(b.upcast_ref()), h(l.upcast_ref()), h(r.upcast_ref()));
+                eprintln!("Mindestbreiten: links {} (zugeteilt {}) rechts {} (zugeteilt {})", wd(l.upcast_ref()), l.width(), wd(r.upcast_ref()), r.width());
+                let mut c = st.first_child();
+                while let Some(w) = c { eprintln!("  Seite {:?}: {}", st.page(&w).name(), h(&w)); c = w.next_sibling(); }
+            });
+        }
 
         let ed = Rc::new(Editor {
             app: Rc::downgrade(app),

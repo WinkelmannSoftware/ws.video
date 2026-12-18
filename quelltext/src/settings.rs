@@ -52,6 +52,11 @@ pub struct Settings {
     pub wb_fade: f64,
     pub wb_right: bool,
     pub wb_top: i32,
+    /// Editor: Breite der linken und rechten Leiste und Höhe der Zeitleiste in Pixeln,
+    /// nachdem man den Teiler gezogen hat (0 = passt sich dem Fenster an)
+    pub ed_left: i32,
+    pub ed_right: i32,
+    pub ed_bottom: i32,
 }
 
 impl Default for Settings {
@@ -95,6 +100,9 @@ impl Default for Settings {
             wb_fade: 0.0,
             wb_right: false,
             wb_top: 160,
+            ed_left: 0,
+            ed_right: 0,
+            ed_bottom: 0,
         }
     }
 }

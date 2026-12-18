@@ -156,11 +156,11 @@ fn apply(ed: &Editor, clip: u64, removed: &Rc<RefCell<HashMap<String, BoardItem>
         match op.as_str() {
             "add" => {
                 if let Some(it) = c.board.iter_mut().find(|i| i.id == id) { it.state = state; return; }
-                let t = match removed.borrow_mut().remove(&id) {
-                    Some(old) => old.t,
-                    None => (ph - c.start).max(0.0) + c.inpoint,
+                let (t, until) = match removed.borrow_mut().remove(&id) {
+                    Some(old) => (old.t, old.until),
+                    None => ((ph - c.start).max(0.0) + c.inpoint, None),
                 };
-                c.board.push(BoardItem { id: id.clone(), t, state, off: false });
+                c.board.push(BoardItem { id: id.clone(), t, state, off: false, until });
             }
             "update" => {
                 if let (Some(it), Some(f)) = (c.board.iter_mut().find(|i| i.id == id), state.as_object()) {

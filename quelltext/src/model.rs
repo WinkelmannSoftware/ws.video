@@ -347,6 +347,10 @@ pub struct BoardItem {
     /// ausgeblendet (bleibt in der Liste, kommt aber nicht ins Video)
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// Sekunden ab Beginn des Clips (wie `t`), ab denen das Element wieder verschwindet: bei der Aufnahme
+    /// gelöscht oder ausgeblendet, der Zeiger nach dem Loslassen. None = bis zum Ende des Abschnitts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<f64>,
 }
 
 fn is_zero(v: &f64) -> bool { *v == 0.0 }

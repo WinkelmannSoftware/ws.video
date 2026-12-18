@@ -222,6 +222,15 @@ fn shift_obj(st: &mut Value, dx: f64, dy: f64) -> Map<String, Value> {
         }
         out.insert("points".into(), Value::Array(a.clone()));
     }
+    // Weg des Zeigers im Editor: [Sekunden, x, y]
+    if let Some(a) = m.get_mut("path").and_then(|v| v.as_array_mut()) {
+        for p in a.iter_mut() {
+            if let Some(q) = p.as_array_mut() {
+                if q.len() >= 3 { let (x, y) = (q[1].as_f64().unwrap_or(0.0), q[2].as_f64().unwrap_or(0.0)); q[1] = json!(r5(x + dx)); q[2] = json!(r5(y + dy)); }
+            }
+        }
+        out.insert("path".into(), Value::Array(a.clone()));
+    }
     out
 }
 
@@ -2850,7 +2859,7 @@ mod tests {
     fn sichtbar_am_abspielkopf() {
         use crate::model::{BoardItem, Clip, Kind};
         let mut c = Clip { kind: Kind::Board, start: 10.0, duration: 20.0, inpoint: 2.0, ..Default::default() };
-        let it = |id: &str, t: f64, off: bool| BoardItem { id: id.into(), t, state: json!({"type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}), off };
+        let it = |id: &str, t: f64, off: bool| BoardItem { id: id.into(), t, state: json!({"type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}), off, until: None };
         c.board = vec![it("b", 6.0, false), it("a", 3.0, false), it("x", 4.0, true)];
         // Zeit im Clip 0: Elemente bis t = inpoint (2,0) – keines
         assert!(crate::annot::board_visible(&c, 0.0).is_empty());
@@ -2870,6 +2879,9 @@ mod tests {
             json!({"op": "add", "t": 3000, "id": "w2", "monitor": "DP-1", "type": "text", "pos": [0.5, 0.5], "text": "Hallo"}),
             json!({"op": "update", "t": 3500, "id": "w2", "text": "Hallo Welt"}),
             json!({"op": "add", "t": 3600, "id": "w9", "monitor": "DP-1", "type": "pointer", "pos": [0.5, 0.5]}),
+            json!({"op": "update", "t": 3640, "id": "w9", "pos": [0.6, 0.5]}),
+            json!({"op": "update", "t": 3680, "id": "w9", "pos": [0.7, 0.5]}),
+            json!({"op": "remove", "t": 4400, "id": "w9"}),
             json!({"op": "add", "t": 4000, "id": "w3", "monitor": "DP-1", "type": "ellipse", "rect": [0.3, 0.3, 0.1, 0.1]}),
             json!({"op": "remove", "t": 5000, "id": "w3"}),
             json!({"op": "abschnitt", "t": 9000, "n": 2, "monitor": "DP-1"}),
@@ -2882,13 +2894,31 @@ mod tests {
         let a = p.clip(ids[0]).unwrap();
         assert_eq!(a.kind, crate::model::Kind::Board);
         assert_eq!((a.start, (a.end() * 10.0).round() / 10.0), (3.0, 10.0));
-        assert_eq!(a.board.iter().map(|i| (i.id.as_str(), i.t)).collect::<Vec<_>>(), vec![("w1", 0.0), ("w2", 1.0)]);
+        // alle Elemente des Abschnitts, auch der Zeiger und der bei der Aufnahme gelöschte Kreis
+        assert_eq!(a.board.iter().map(|i| (i.id.as_str(), i.t, i.until)).collect::<Vec<_>>(),
+            vec![("w1", 0.0, None), ("w2", 1.0, None), ("w9", 1.6, Some(2.4)), ("w3", 2.0, Some(3.0))]);
+        let ids_at = |t: f64| crate::annot::board_visible(a, t).into_iter().map(|o| o.0).collect::<Vec<_>>();
+        assert_eq!(ids_at(1.7), vec!["w1", "w2", "w9"]);
+        assert_eq!(ids_at(2.5), vec!["w1", "w2", "w3"]);
+        assert_eq!(ids_at(3.5), vec!["w1", "w2"]);
+        // der Zeiger steht an der Stelle, die er bis dahin erreicht hat
+        let ptr = crate::annot::board_visible(a, 1.7).into_iter().find(|o| o.0 == "w9").unwrap().1;
+        assert_eq!(ptr.get("pos"), Some(&json!([0.7, 0.5])));
+        assert!(ptr.get("path").is_none());
+        // im Video: ein Bild je Stelle des Zeigers, der Kreis bis 3 s
+        let desc = crate::annot::board_desc(a);
+        assert_eq!(desc.split(';').count(), 2 + 3 + 1, "{desc}");
+        assert!(desc.split(';').any(|e| e.starts_with("2.0000,3.0000,")), "{desc}");
+        // jeder Abschnitt eine eigene Ebene
+        assert_eq!(p.track(a.track).unwrap().name, "Abschnitt 1 · Whiteboard");
         assert_eq!(a.board[1].state.get("text").and_then(|t| t.as_str()), Some("Hallo Welt"));
         // Tafel = Monitor relativ zum Fenster: (-100, -50), 2000 × 1000
         assert_eq!((a.x, a.y, a.w, a.h), (-100.0, -50.0, 2000.0, 1000.0));
         assert!(!p.track(a.track).unwrap().hidden);
         let b = p.clip(ids[1]).unwrap();
         assert_eq!((b.start, b.end()), (13.0, 21.0));
+        assert_ne!(a.track, b.track);
+        assert_eq!(p.track(b.track).unwrap().name, "Abschnitt 2 · Whiteboard");
         // Bildschirm aufgenommen: Ebene ausgeblendet, Tafel = ganzes Bild
         let mut q = crate::model::Project { width: 2000, height: 1000, fps: 30, ..Default::default() };
         let plain: Vec<Value> = lines.iter().filter(|l| l.get("op").and_then(|o| o.as_str()) != Some("aufnahme")).cloned().collect();
@@ -2896,8 +2926,9 @@ mod tests {
         let c = q.clip(ids[0]).unwrap();
         assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 2000.0, 1000.0));
         assert!(q.track(c.track).unwrap().hidden);
+        assert_eq!(q.track(c.track).unwrap().name, "Abschnitt 1 · Whiteboard (schon im Video)");
         // Zeichnen und Treffer: Der Rahmen liegt bei 10 % der Tafel
-        let r = crate::annot::board_item_rect(a, &a.board[0]).expect("Rahmen sichtbar");
+        let r = crate::annot::board_item_rect_at(a, &a.board[0], 0.5).expect("Rahmen sichtbar");
         assert!((r.0 - (-100.0 + 200.0)).abs() < 6.0 && (r.1 - (-50.0 + 100.0)).abs() < 6.0, "{r:?}");
         assert_eq!(crate::annot::board_item_at(a, 3.5, r.0 + 2.0, r.1 + 2.0).as_deref(), Some("w1"));
         assert_eq!(crate::annot::board_item_at(a, 2.9, r.0 + 2.0, r.1 + 2.0), None);

@@ -2,9 +2,10 @@
 //! Damit zeigt die Schnitt-Engine Anmerkungen (Text, Formen, Pfeile) und Schatten: Ändert sich das Bild,
 //! wird nur die Eigenschaft `img-path` gesetzt, die Zeitleiste selbst bleibt unverändert.
 //!
-//! Whiteboard-Abschnitt: `img-path` beginnt mit `board:` und nennt je Element "t,x,y,b,h,pfad"
-//! (getrennt durch `;`, nach der Zeit sortiert). Zu sehen sind alle Elemente, deren Zeit erreicht ist;
-//! das Bild wird nur neu zusammengesetzt, wenn ein Element dazukommt oder wegfällt.
+//! Whiteboard-Abschnitt: `img-path` beginnt mit `board:` und nennt je Bild "von,bis,x,y,b,h,pfad"
+//! (getrennt durch `;`, in Zeichenreihenfolge, `bis` = `inf` für bis zum Ende). Zu sehen sind alle Bilder,
+//! deren Zeit erreicht und noch nicht vorbei ist; das Bild wird nur neu zusammengesetzt, wenn eines
+//! dazukommt oder wegfällt.
 use gst::glib;
 use gst::subclass::prelude::*;
 use gst_video::prelude::*;
@@ -39,27 +40,45 @@ fn load(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     unpremultiply(&mut surf, w, h)
 }
 
-/// Element eines Whiteboard-Abschnitts: ab Zeit `t` zu sehen, Rechteck als Anteil des Bildes
-struct BoardEntry { t: f64, r: [f64; 4], path: String }
+/// Bild eines Whiteboard-Abschnitts: von `t` bis vor `u` zu sehen, Rechteck als Anteil des Bildes
+struct BoardEntry { t: f64, u: f64, r: [f64; 4], path: String }
 
 fn parse_board(desc: &str) -> Vec<BoardEntry> {
     desc.split(';').filter_map(|p| {
-        let mut it = p.splitn(6, ',');
+        let mut it = p.splitn(7, ',');
         let mut n = || it.next().and_then(|v| v.trim().parse::<f64>().ok());
-        let (t, x, y, w, h) = (n()?, n()?, n()?, n()?, n()?);
+        let (t, u, x, y, w, h) = (n()?, n()?, n()?, n()?, n()?, n()?);
         let path = it.next()?.to_string();
-        Some(BoardEntry { t, r: [x, y, w, h], path })
+        Some(BoardEntry { t, u, r: [x, y, w, h], path })
     }).collect()
 }
 
-/// Die ersten `n` Elemente eines Abschnitts zu einem Bild zusammensetzen
-fn compose_board(list: &[BoardEntry], n: usize, w: u32, h: u32) -> Option<Vec<u8>> {
+/// Nummern der Bilder, die zur Zeit `t` zu sehen sind
+fn board_shown(list: &[BoardEntry], t: f64) -> Vec<usize> {
+    list.iter().enumerate().filter(|(_, e)| e.t <= t + 1e-4 && t + 1e-4 < e.u).map(|(i, _)| i).collect()
+}
+
+thread_local! {
+    /// geladene Bilder der Whiteboard-Elemente (der Zeiger nutzt eines für alle Stellen seines Wegs)
+    static PNGS: std::cell::RefCell<std::collections::HashMap<String, cairo::ImageSurface>> = Default::default();
+}
+
+/// Die gezeigten Bilder eines Abschnitts zu einem Bild zusammensetzen
+fn compose_board(list: &[BoardEntry], shown: &[usize], w: u32, h: u32) -> Option<Vec<u8>> {
     let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
     {
         let cr = cairo::Context::new(&surf).ok()?;
-        for e in list.iter().take(n) {
-            let Ok(mut f) = std::fs::File::open(&e.path) else { continue };
-            let Ok(png) = cairo::ImageSurface::create_from_png(&mut f) else { continue };
+        for e in shown.iter().filter_map(|&i| list.get(i)) {
+            let png = PNGS.with(|m| {
+                let mut m = m.borrow_mut();
+                if let Some(s) = m.get(&e.path) { return Some(s.clone()); }
+                let mut f = std::fs::File::open(&e.path).ok()?;
+                let s = cairo::ImageSurface::create_from_png(&mut f).ok()?;
+                if m.len() > 400 { m.clear(); }
+                m.insert(e.path.clone(), s.clone());
+                Some(s)
+            });
+            let Some(png) = png else { continue };
             let (pw, ph) = (png.width() as f64, png.height() as f64);
             if pw < 1.0 || ph < 1.0 { continue; }
             let _ = cr.save();
@@ -166,18 +185,18 @@ mod imp {
             let path = self.path.lock().unwrap().clone();
             let (w, h) = (frame.width(), frame.height());
             let t = frame.buffer().pts().map(|p| p.nseconds() as f64 / 1e9).unwrap_or(0.0);
-            // Whiteboard-Abschnitt: Schlüssel = Beschreibung + Zahl der sichtbaren Elemente
+            // Whiteboard-Abschnitt: Schlüssel = Beschreibung + gezeigte Bilder
             let board = path.strip_prefix("board:").map(|desc| {
                 let mut b = self.board.lock().unwrap();
                 if b.0 != desc { *b = (desc.to_string(), parse_board(desc)); }
-                b.1.iter().take_while(|e| e.t <= t + 1e-4).count()
+                board_shown(&b.1, t)
             });
-            let key = match board { Some(n) => format!("{path}#{n}"), None => path.clone() };
+            let key = match &board { Some(n) => format!("{path}#{n:?}"), None => path.clone() };
             let mut guard = self.cache.lock().unwrap();
             let rebuild = match guard.as_ref() { Some(c) => c.path != key || c.w != w || c.h != h, None => true };
             if rebuild {
                 let data = match board {
-                    Some(n) => { let b = self.board.lock().unwrap(); if n == 0 { None } else { compose_board(&b.1, n, w, h) } }
+                    Some(n) => { let b = self.board.lock().unwrap(); if n.is_empty() { None } else { compose_board(&b.1, &n, w, h) } }
                     None => if path.is_empty() { None } else { load(&path, w, h) },
                 };
                 *guard = Some(Cache { path: key, w, h, data: data.unwrap_or_else(|| vec![0u8; w as usize * h as usize * 4]) });

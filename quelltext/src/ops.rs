@@ -572,35 +572,54 @@ pub fn add_board_clips(p: &mut Project, lines: &[serde_json::Value], shift: f64,
     let rect = (src.rect[0] * pw, src.rect[1] * ph, src.rect[2] * pw, src.rect[3] * ph);
     let op = |l: &Value| l.get("op").and_then(|o| o.as_str()).unwrap_or("").to_string();
     let time = |l: &Value| l.get("t").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0 + shift;
-    // Elemente des laufenden Abschnitts: (ID, Zeit, Zustand)
-    let mut cur: Vec<(String, f64, serde_json::Map<String, Value>)> = Vec::new();
-    let mut sections: Vec<(Vec<(String, f64, serde_json::Map<String, Value>)>, f64)> = Vec::new();
+    // Element des laufenden Abschnitts: Kennung, Zeit, Zustand, Ende (bei der Aufnahme gelöscht)
+    struct Item { id: String, t: f64, st: serde_json::Map<String, Value>, until: Option<f64> }
+    let mut cur: Vec<Item> = Vec::new();
+    let mut sections: Vec<(Vec<Item>, f64)> = Vec::new();
     // Monitor je Element (zwei Zeichenebenen bei zwei Monitoren)
     let mut mon_of: std::collections::HashMap<String, String> = Default::default();
+    let r4 = |v: f64| (v * 10000.0).round() / 10000.0;
     for l in lines {
         let id = l.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         match op(l).as_str() {
             "add" => {
                 let mut m = l.as_object().cloned().unwrap_or_default();
                 for k in ["op", "t", "monitor"] { m.remove(k); }
-                if m.get("type").and_then(|t| t.as_str()) == Some("pointer") { continue; }
                 if let Some(mon) = l.get("monitor").and_then(|m| m.as_str()) { mon_of.insert(id.clone(), mon.to_string()); }
                 if src.window && !src.monitor.is_empty() && mon_of.get(&id).map(|m| m != &src.monitor).unwrap_or(false) { continue; }
-                cur.retain(|e| e.0 != id);
-                cur.push((id, time(l), m));
+                cur.retain(|e| e.id != id || e.until.is_some());
+                cur.push(Item { id, t: time(l), st: m, until: None });
             }
             "update" => {
-                if let Some(e) = cur.iter_mut().find(|e| e.0 == id) {
-                    if let Some(o) = l.as_object() {
-                        for (k, v) in o { if !matches!(k.as_str(), "op" | "t" | "id" | "monitor") { e.2.insert(k.clone(), v.clone()); } }
+                let t = time(l);
+                if let Some(e) = cur.iter_mut().find(|e| e.id == id && e.until.is_none()) {
+                    let Some(o) = l.as_object() else { continue };
+                    if e.st.get("type").and_then(|t| t.as_str()) == Some("pointer") {
+                        // Zeiger: jede neue Stelle kommt mit ihrer Zeit in seinen Weg
+                        if let Some(pos) = o.get("pos").and_then(|v| v.as_array()) {
+                            let (x, y) = (pos.first().and_then(|v| v.as_f64()).unwrap_or(0.0), pos.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0));
+                            let dt = r4((t - e.t).max(0.0));
+                            let path = e.st.entry("path").or_insert_with(|| Value::Array(vec![]));
+                            if let Some(a) = path.as_array_mut() { a.push(serde_json::json!([dt, x, y])); }
+                        }
+                        for (k, v) in o { if !matches!(k.as_str(), "op" | "t" | "id" | "monitor" | "pos") { e.st.insert(k.clone(), v.clone()); } }
+                    } else {
+                        for (k, v) in o { if !matches!(k.as_str(), "op" | "t" | "id" | "monitor") { e.st.insert(k.clone(), v.clone()); } }
                     }
                 }
             }
-            "remove" => cur.retain(|e| e.0 != id),
+            // bei der Aufnahme gelöscht (auch automatisch ausgeblendet, der Zeiger nach dem Loslassen):
+            // bleibt im Abschnitt und verschwindet zu dieser Zeit
+            "remove" => {
+                let t = time(l);
+                if let Some(e) = cur.iter_mut().find(|e| e.id == id && e.until.is_none()) { e.until = Some(t); }
+                // gleich wieder weg (kürzer als ein Bild): nichts zu sehen
+                cur.retain(|e| e.until.map(|u| u - e.t >= 1.0 / fps as f64).unwrap_or(true));
+            }
             "clear" | "abschnitt" => {
                 // bei zwei Zeichenebenen leert jede nur ihre eigenen Elemente
                 let mon = l.get("monitor").and_then(|m| m.as_str()).unwrap_or("");
-                let (gone, keep): (Vec<_>, Vec<_>) = cur.drain(..).partition(|e| mon.is_empty() || mon_of.get(&e.0).map(|m| m == mon).unwrap_or(true));
+                let (gone, keep): (Vec<_>, Vec<_>) = cur.drain(..).partition(|e| mon.is_empty() || mon_of.get(&e.id).map(|m| m == mon).unwrap_or(true));
                 cur = keep;
                 if !gone.is_empty() { sections.push((gone, time(l))); }
             }
@@ -609,18 +628,27 @@ pub fn add_board_clips(p: &mut Project, lines: &[serde_json::Value], shift: f64,
     }
     if !cur.is_empty() { sections.push((cur, end)); }
     let mut ids = Vec::new();
-    if sections.is_empty() { return ids; }
-    let name = if src.window { "Whiteboard" } else { "Whiteboard (schon im Video)" };
-    let track = p.add_track(name);
-    if !src.window { if let Some(t) = p.tracks.iter_mut().find(|t| t.id == track) { t.hidden = true; } }
+    // Jeder Abschnitt ist eine eigene Ebene (Spur) mit allen seinen Elementen.
+    // Fenster aufgenommen: zu sehen. Bildschirm aufgenommen: schon im Video, deshalb ausgeblendet.
     for (n, (items, until)) in sections.into_iter().enumerate() {
-        let first = items.iter().map(|e| e.1).fold(f64::MAX, f64::min);
+        let first = items.iter().map(|e| e.t).fold(f64::MAX, f64::min);
         let start = snap_frame(first.max(0.0), fps);
         let stop = snap_frame(until.min(end.max(start)), fps).max(start + 1.0 / fps as f64);
+        let name = format!("Whiteboard: Abschnitt {}", n + 1);
+        // Spurname beginnt mit der Nummer, damit die Spuren auch gekürzt unterscheidbar bleiben
+        let tname = format!("Abschnitt {} · Whiteboard", n + 1);
+        let track = p.add_track(&if src.window { tname } else { format!("{tname} (schon im Video)") });
+        if !src.window { if let Some(t) = p.tracks.iter_mut().find(|t| t.id == track) { t.hidden = true; } }
         let id = p.new_id();
-        let board = items.into_iter().map(|(iid, t, st)| BoardItem { id: iid, t: (t - start).max(0.0), state: Value::Object(st), off: false }).collect();
+        let board = items.into_iter().map(|e| BoardItem {
+            id: e.id,
+            t: r4((e.t - start).max(0.0)),
+            state: Value::Object(e.st),
+            off: false,
+            until: e.until.filter(|u| *u < stop - 1e-4).map(|u| r4((u - start).max(0.0))),
+        }).collect();
         p.clips.push(Clip {
-            id, track, kind: Kind::Board, name: format!("Whiteboard: Abschnitt {}", n + 1),
+            id, track, kind: Kind::Board, name,
             start, duration: stop - start, x: rect.0, y: rect.1, w: rect.2, h: rect.3, board, ..Default::default()
         });
         ids.push(id);

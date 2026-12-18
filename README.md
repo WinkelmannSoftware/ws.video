@@ -52,6 +52,14 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Jeder Abschnitt eine eigene Ebene ab 0.21.0
+
+- **Eine Spur je Abschnitt.** Jeder Whiteboard-Abschnitt einer Aufnahme bekommt seine eigene Spur „Abschnitt n · Whiteboard“ mit allen seinen Elementen. So lässt sich jeder Abschnitt für sich aus- und einblenden, sperren, verschieben oder löschen.
+- **Alle Werkzeuge kommen mit:** Projektkarte, Text, Pfeil, Linie, Rahmen, Kreis, Nummer, Symbol, Stift, Neonstift, Füllungen und jetzt auch der **Zeiger**. Der Zeiger läuft seinen Weg so ab, wie du ihn bei der Aufnahme bewegt hast.
+- **Gelöschtes bleibt bis zu seiner Zeit.** Was du während der Aufnahme löschst (oder was automatisch ausgeblendet wird), erscheint im Editor zu seiner Zeit und verschwindet in dem Moment, in dem du es gelöscht hast. Rechts steht dann „von–bis“ in der Liste, in der Zeitleiste eine dünne Linie bis zum Ende.
+- **Ende ändern:** Für das gewählte Element rechts „Hier ausblenden“ (verschwindet am Abspielkopf) oder „Bis zum Ende“ (bleibt bis zum Ende des Abschnitts).
+- Projekte, die mit 0.19.0 oder 0.20.0 angelegt wurden, behalten ihre gemeinsame Spur; neue Aufnahmen bekommen die neue Aufteilung.
+
 ### Whiteboard im Editor nachbearbeiten ab 0.20.0
 
 - **Dieselben Werkzeuge wie bei der Aufnahme.** Doppelklick auf einen Whiteboard-Abschnitt in der Vorschau (oder rechts „Whiteboard bearbeiten“) legt die Zeichenfläche mit der senkrechten Leiste über die Vorschau. Gezeigt wird, was am Abspielkopf zu sehen ist.

@@ -15,6 +15,8 @@ pub struct BoardPanel {
     text: gtk::TextView,
     text_row: gtk::Box,
     color: gtk::ColorDialogButton,
+    end_label: gtk::Label,
+    end_clear: gtk::Button,
     /// Inhalt der Liste beim letzten Aufbau (gleich = nichts neu bauen)
     sig: RefCell<String>,
     updating: Cell<bool>,
@@ -35,7 +37,7 @@ impl BoardPanel {
         let root = vbox(6);
         root.set_margin_top(10);
         root.append(&label("Whiteboard-Elemente", "ws-h"));
-        let hint = label("Jedes Element erscheint zu seiner Zeit und bleibt bis zum Ende des Abschnitts. Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Entf löscht es. Doppelklick öffnet die Werkzeuge der Aufnahme: Text tippen, Karten bearbeiten, Größe ändern, Neues zeichnen.", "ws-dim ws-small");
+        let hint = label("Jeder Abschnitt ist eine eigene Ebene. Jedes Element erscheint zu seiner Zeit und bleibt bis zum Ende des Abschnitts (bei der Aufnahme Gelöschtes und der Zeiger bis zu ihrer Zeit). Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Entf löscht es. Doppelklick öffnet die Werkzeuge der Aufnahme: Text tippen, Karten bearbeiten, Größe ändern, Neues zeichnen.", "ws-dim ws-small");
         hint.set_wrap(true);
         hint.set_xalign(0.0);
         root.append(&hint);
@@ -67,6 +69,22 @@ impl BoardPanel {
         crow.append(&sp);
         crow.append(&color);
         edit.append(&crow);
+        // Ende: wann das Element wieder verschwindet
+        let erow = hbox(6);
+        let end_label = label("", "ws-dim ws-small");
+        end_label.set_xalign(0.0);
+        end_label.set_hexpand(true);
+        end_label.set_wrap(true);
+        let end_here = gtk::Button::with_label("Hier ausblenden");
+        end_here.add_css_class("ws-small");
+        end_here.set_tooltip_text(Some("Das Element verschwindet am Abspielkopf"));
+        let end_clear = gtk::Button::with_label("Bis zum Ende");
+        end_clear.add_css_class("ws-small");
+        end_clear.set_tooltip_text(Some("Das Element bleibt bis zum Ende des Abschnitts"));
+        erow.append(&end_label);
+        erow.append(&end_here);
+        erow.append(&end_clear);
+        edit.append(&erow);
         let text_row = vbox(4);
         let text = gtk::TextView::new();
         text.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -81,7 +99,23 @@ impl BoardPanel {
         root.append(&edit);
         parent.append(&root);
 
-        let p = Rc::new(BoardPanel { root, list, edit, edit_title, text, text_row, color, sig: RefCell::new(String::new()), updating: Cell::new(false), ed: Rc::downgrade(ed) });
+        {
+            let w = Rc::downgrade(ed);
+            end_here.connect_clicked(move |_| {
+                let Some(e) = w.upgrade() else { return };
+                let (item, ph, clip) = { let st = e.st.borrow(); (st.board_item.clone(), st.playhead, st.sel.first().and_then(|id| st.project.clip(*id)).map(|c| (c.start, c.inpoint))) };
+                let (Some(item), Some((start, inpoint))) = (item, clip) else { return };
+                let u = ph - start + inpoint;
+                e.edit_board_item(&item, |it| { if u > it.t + 1e-3 { it.until = Some((u * 10000.0).round() / 10000.0); } });
+            });
+            let w = Rc::downgrade(ed);
+            end_clear.connect_clicked(move |_| {
+                let Some(e) = w.upgrade() else { return };
+                let Some(item) = e.st.borrow().board_item.clone() else { return };
+                e.edit_board_item(&item, |it| it.until = None);
+            });
+        }
+        let p = Rc::new(BoardPanel { root, list, edit, edit_title, text, text_row, color, end_label, end_clear, sig: RefCell::new(String::new()), updating: Cell::new(false), ed: Rc::downgrade(ed) });
         {
             // Tippen ändert das Element sofort (wie bei Text-Clips)
             let w = Rc::downgrade(&p);
@@ -122,7 +156,7 @@ impl BoardPanel {
         let (sel, fps) = { let st = ed.st.borrow(); (st.board_item.clone(), st.project.fps) };
         let mut items: Vec<&BoardItem> = c.board.iter().collect();
         items.sort_by(|a, b| a.t.total_cmp(&b.t));
-        let sig = format!("{}|{:.3}|{:.3}|{:?}|{}", c.id, c.start, c.inpoint, sel, items.iter().map(|i| format!("{}:{:.3}:{}:{}", i.id, i.t, i.off, crate::annot::board_item_label(&i.state))).collect::<Vec<_>>().join(";"));
+        let sig = format!("{}|{:.3}|{:.3}|{:?}|{}", c.id, c.start, c.inpoint, sel, items.iter().map(|i| format!("{}:{:.3}:{:?}:{}:{}", i.id, i.t, i.until, i.off, crate::annot::board_item_label(&i.state))).collect::<Vec<_>>().join(";"));
         if *self.sig.borrow() != sig {
             *self.sig.borrow_mut() = sig;
             while let Some(w) = self.list.first_child() { self.list.remove(&w); }
@@ -130,7 +164,8 @@ impl BoardPanel {
                 let row = hbox(4);
                 let chosen = sel.as_deref() == Some(it.id.as_str());
                 let at = c.start + crate::annot::board_item_time(c, it);
-                let time = gtk::Button::with_label(&format_time(at, fps));
+                let until = crate::annot::board_item_until(c, it);
+                let time = gtk::Button::with_label(&if until.is_finite() { format!("{}–{}", format_time(at, fps), format_time(c.start + until.max(0.0), fps)) } else { format_time(at, fps) });
                 time.add_css_class("ws-flat");
                 time.add_css_class("ws-small");
                 time.set_tooltip_text(Some("Zu diesem Zeitpunkt springen"));
@@ -176,6 +211,9 @@ impl BoardPanel {
         if let Some(it) = chosen {
             self.updating.set(true);
             self.edit_title.set_text(&crate::annot::board_item_label(&it.state));
+            let until = crate::annot::board_item_until(c, it);
+            self.end_label.set_text(&if until.is_finite() { format!("Verschwindet bei {}", format_time(c.start + until.max(0.0), fps)) } else { "Bleibt bis zum Ende des Abschnitts".to_string() });
+            self.end_clear.set_visible(until.is_finite());
             let col = it.state.get("color").and_then(|v| v.as_str()).unwrap_or("#ff3d3d");
             self.color.set_rgba(&super::rgba(col));
             let key = text_key(&it.state);

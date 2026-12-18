@@ -210,8 +210,8 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             // Whiteboard-Abschnitt: Rahmen um das gewählte Element (beim Ziehen an der neuen Stelle),
             // die übrigen sichtbaren Elemente dünn gestrichelt
             let dragging = st.canvas_drag.as_ref().map(|d| d.mode == Mode::Item && d.moved).unwrap_or(false);
-            for it in c.board.iter().filter(|i| !i.off && crate::annot::board_item_time(c, i) <= t - c.start + 1e-6) {
-                let Some(r) = crate::annot::board_item_rect(c, it) else { continue };
+            for it in c.board.iter().filter(|i| crate::annot::board_item_shown(c, i, t - c.start)) {
+                let Some(r) = crate::annot::board_item_rect_at(c, it, t - c.start) else { continue };
                 let chosen = st.board_item.as_deref() == Some(it.id.as_str());
                 let (dx, dy) = if chosen && dragging { st.item_delta } else { (0.0, 0.0) };
                 let (wx, wy) = v.to_widget(r.0 + dx, r.1 + dy);

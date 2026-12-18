@@ -279,10 +279,16 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
                 let chosen = if sel { st.board_item.clone() } else { None };
                 for it in &c.board {
                     let tx = g.x(c.start + crate::annot::board_item_time(c, it));
-                    if tx < x0 || tx > x1 { continue; }
+                    if tx > x1 { continue; }
                     let mine = chosen.as_deref() == Some(it.id.as_str());
                     cr.set_source_rgba(1.0, 1.0, 1.0, if it.off { 0.3 } else if mine { 1.0 } else { 0.8 });
-                    cr.rectangle(tx.floor(), y + TRACK_H * 0.45, if mine { 3.0 } else { 2.0 }, TRACK_H * 0.5 - 3.0);
+                    // Element verschwindet vor dem Ende des Abschnitts: dünne Linie bis dahin
+                    let until = crate::annot::board_item_until(c, it);
+                    if until.is_finite() {
+                        let ux = g.x(c.start + until.min(c.duration)).min(x1);
+                        if ux > tx + 1.0 && ux > x0 { cr.rectangle(tx.max(x0), y + TRACK_H * 0.95 - 4.0, ux - tx.max(x0), 1.5); }
+                    }
+                    if tx >= x0 { cr.rectangle(tx.floor(), y + TRACK_H * 0.45, if mine { 3.0 } else { 2.0 }, TRACK_H * 0.5 - 3.0); }
                     let _ = cr.fill();
                 }
             }

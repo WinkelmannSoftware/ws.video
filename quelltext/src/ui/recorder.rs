@@ -384,7 +384,7 @@ impl RecorderUi {
         // Whiteboard und Schritt-Anleitung
         let wbrow = hbox(16);
         let cb_wb = gtk::CheckButton::with_label("Whiteboard: während der Aufnahme auf dem Bildschirm zeichnen");
-        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Was du zeichnest, ist im Video zu sehen, so wie es auf dem Bildschirm erscheint. „Neuer Abschnitt“ leert die Tafel und setzt im Editor eine Kapitelmarke. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
+        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Nimmst du ein Fenster auf (im Auswahlfenster der Reiter „Windows“), kommen die Zeichnungen als eigene Ebene in den Editor: Jedes Element erscheint zu seiner Zeit und lässt sich dort einzeln ändern, erst beim Export wird alles zusammengesetzt. Bei einer Aufnahme des ganzen Bildschirms sind sie unter Hyprland 0.56 fest im Video. „Neuer Abschnitt“ leert die Tafel und setzt im Editor eine Kapitelmarke. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
         wbrow.append(&cb_wb);
         let dd_fade = gtk::DropDown::from_strings(&["Markierungen bleiben", "nach 3 s ausblenden", "nach 5 s ausblenden", "nach 10 s ausblenden"]);
         dd_fade.set_tooltip_text(Some("Ob Markierungen stehen bleiben, bis du sie löschst, oder nach einigen Sekunden von selbst verschwinden"));
@@ -1042,9 +1042,20 @@ impl RecorderUi {
                 *self.last_opts.borrow_mut() = Some(opts);
                 *self.recording.borrow_mut() = Some(r);
                 if screen && self.cb_wb.is_active() {
+                    // Fenster aufgenommen: Die Zeichenebene liegt auf seinem Monitor und ist nicht im Video
+                    // (Hyprland filmt dann nur das Fenster). Lage merken, damit der Editor die Zeichnungen
+                    // als eigene Ebene passend darüberlegt.
+                    let (is_window, size) = self.source.borrow().as_ref().map(|s| (s.window, s.size)).unwrap_or((false, None));
+                    let win = if is_window { hypr::recorded_window(size) } else { None };
+                    let line = match &win {
+                        Some(w) => serde_json::json!({"t": 0, "op": "aufnahme", "art": "fenster", "monitor": w.monitor, "fenster": w.rect, "monitor_rect": w.monitor_rect}),
+                        None => serde_json::json!({"t": 0, "op": "aufnahme", "art": if is_window { "fenster-unbekannt" } else { "bildschirm" }}),
+                    };
+                    let _ = std::fs::write(dir.join("whiteboard.v1.jsonl"), format!("{line}\n"));
                     // Zeichenebene nur auf den gefilmten Monitoren. Sind sie nicht zugeordnet,
                     // alle außer dem, auf dem WS.Video läuft (höchstens zwei)
                     let mut mons: Vec<String> = [&mon_names.0, &mon_names.1].iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
+                    if let Some(w) = &win { mons = vec![w.monitor.clone()]; }
                     if mons.is_empty() {
                         let own = hypr::focused_monitor().unwrap_or_default();
                         mons = self.mon_names.borrow().iter().filter(|n| **n != own).take(2).cloned().collect();
@@ -1052,6 +1063,14 @@ impl RecorderUi {
                     }
                     mons.dedup();
                     for (i, m) in mons.iter().enumerate() { self.start_whiteboard(&dir, m, if i == 0 { "" } else { "b" }); }
+                    if !self.wb.borrow().is_empty() {
+                        let t = if is_window {
+                            "Whiteboard bereit (Fenster-Aufnahme): Die Zeichnungen kommen als eigene Ebene in den Editor."
+                        } else {
+                            "Whiteboard bereit (ganzer Bildschirm): Die Zeichnungen sind im Video. Für eine eigene Ebene ein Fenster aufnehmen."
+                        };
+                        if let Some(b) = self.bar.borrow().as_ref() { b.hint.set_text(t); }
+                    }
                 }
             }
             None => {

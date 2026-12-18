@@ -41,6 +41,9 @@ pub struct State {
     pub canvas_drag: Option<canvas::Drag>,
     pub tl_drag: Option<timeline::Drag>,
     pub guides: Vec<(bool, f64)>,
+    /// Whiteboard-Abschnitt: ausgewähltes Element (ID) im ausgewählten Clip und Verschiebung beim Ziehen
+    pub board_item: Option<String>,
+    pub item_delta: (f64, f64),
 }
 
 enum BgResult {
@@ -684,7 +687,7 @@ impl Editor {
             root,
             st: RefCell::new(State {
                 project, path, dirty: false, sel: vec![], playhead: 0.0, undo: vec![], redo: vec![], tool: Tool::Select, view_zoom: 0.0, view_pan: (0.0, 0.0),
-                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], canvas_drag: None, tl_drag: None, guides: vec![],
+                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], canvas_drag: None, tl_drag: None, guides: vec![], board_item: None, item_delta: (0.0, 0.0),
             }),
             engine,
             canvas: canvas_area,
@@ -1243,6 +1246,7 @@ impl Editor {
     pub fn select(&self, id: Option<u64>, toggle: bool) {
         {
             let mut st = self.st.borrow_mut();
+            let before = st.sel.clone();
             match id {
                 None => st.sel.clear(),
                 Some(id) => {
@@ -1253,6 +1257,7 @@ impl Editor {
                     }
                 }
             }
+            if st.sel != before { st.board_item = None; }
         }
         self.canvas.queue_draw();
         self.timeline.queue_draw();
@@ -1417,7 +1422,43 @@ impl Editor {
         self.edit(|p| { for id in &ids { ops::split_clip(p, *id, t); } });
     }
 
+    /// Element eines Whiteboard-Abschnitts auswählen (der Clip ist schon ausgewählt)
+    pub fn select_board_item(&self, item: Option<String>) {
+        self.st.borrow_mut().board_item = item;
+        self.canvas.queue_draw();
+        self.refresh_props();
+    }
+
+    /// Element des ausgewählten Whiteboard-Abschnitts ändern (mit Rückgängig-Schritt)
+    pub fn edit_board_item(&self, item: &str, f: impl FnOnce(&mut BoardItem)) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit(|p| {
+            if let Some(it) = p.clip_mut(id).and_then(|c| c.board.iter_mut().find(|i| i.id == item)) { f(it); }
+        });
+    }
+
+    /// Wie `edit_board_item`, fasst aber schnelles Tippen zu einem Rückgängig-Schritt zusammen
+    pub fn edit_board_item_typing(&self, item: &str, f: impl FnOnce(&mut BoardItem)) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit_coalesced(&format!("board_text:{id}:{item}"), |p| {
+            if let Some(it) = p.clip_mut(id).and_then(|c| c.board.iter_mut().find(|i| i.id == item)) { f(it); }
+        });
+    }
+
+    /// Element aus dem ausgewählten Whiteboard-Abschnitt löschen
+    pub fn delete_board_item(&self, item: &str) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit(|p| { if let Some(c) = p.clip_mut(id) { c.board.retain(|i| i.id != item); } });
+        let mut st = self.st.borrow_mut();
+        if st.board_item.as_deref() == Some(item) { st.board_item = None; }
+        drop(st);
+        self.refresh_props();
+    }
+
     pub fn delete(&self, ripple: bool) {
+        // Ein Element eines Whiteboard-Abschnitts ausgewählt: nur das Element löschen
+        let item = { let st = self.st.borrow(); if st.sel.len() == 1 && st.project.clip(st.sel[0]).map(|c| c.kind == Kind::Board).unwrap_or(false) { st.board_item.clone() } else { None } };
+        if let Some(item) = item { self.delete_board_item(&item); return; }
         let (sel, range, only, cut) = { let st = self.st.borrow(); (st.sel.clone(), st.range, st.range_tracks.clone(), st.tl_cut) };
         if let Some((a, b)) = range {
             // Ein markierter Bereich geht vor: mit `ripple` herausnehmen und zusammenfügen, sonst nur herausnehmen.

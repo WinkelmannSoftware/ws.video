@@ -1,6 +1,10 @@
 //! `wsimage`: ersetzt das Bild durch eine PNG-Datei mit Transparenz.
 //! Damit zeigt die Schnitt-Engine Anmerkungen (Text, Formen, Pfeile) und Schatten: Ändert sich das Bild,
 //! wird nur die Eigenschaft `img-path` gesetzt, die Zeitleiste selbst bleibt unverändert.
+//!
+//! Whiteboard-Abschnitt: `img-path` beginnt mit `board:` und nennt je Element "t,x,y,b,h,pfad"
+//! (getrennt durch `;`, nach der Zeit sortiert). Zu sehen sind alle Elemente, deren Zeit erreicht ist;
+//! das Bild wird nur neu zusammengesetzt, wenn ein Element dazukommt oder wegfällt.
 use gst::glib;
 use gst::subclass::prelude::*;
 use gst_video::prelude::*;
@@ -32,6 +36,47 @@ fn load(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
         cr.set_operator(cairo::Operator::Source);
         cr.paint().ok()?;
     }
+    unpremultiply(&mut surf, w, h)
+}
+
+/// Element eines Whiteboard-Abschnitts: ab Zeit `t` zu sehen, Rechteck als Anteil des Bildes
+struct BoardEntry { t: f64, r: [f64; 4], path: String }
+
+fn parse_board(desc: &str) -> Vec<BoardEntry> {
+    desc.split(';').filter_map(|p| {
+        let mut it = p.splitn(6, ',');
+        let mut n = || it.next().and_then(|v| v.trim().parse::<f64>().ok());
+        let (t, x, y, w, h) = (n()?, n()?, n()?, n()?, n()?);
+        let path = it.next()?.to_string();
+        Some(BoardEntry { t, r: [x, y, w, h], path })
+    }).collect()
+}
+
+/// Die ersten `n` Elemente eines Abschnitts zu einem Bild zusammensetzen
+fn compose_board(list: &[BoardEntry], n: usize, w: u32, h: u32) -> Option<Vec<u8>> {
+    let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
+    {
+        let cr = cairo::Context::new(&surf).ok()?;
+        for e in list.iter().take(n) {
+            let Ok(mut f) = std::fs::File::open(&e.path) else { continue };
+            let Ok(png) = cairo::ImageSurface::create_from_png(&mut f) else { continue };
+            let (pw, ph) = (png.width() as f64, png.height() as f64);
+            if pw < 1.0 || ph < 1.0 { continue; }
+            let _ = cr.save();
+            cr.translate(e.r[0] * w as f64, e.r[1] * h as f64);
+            cr.scale(e.r[2] * w as f64 / pw, e.r[3] * h as f64 / ph);
+            let _ = cr.set_source_surface(&png, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Good);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+    }
+    unpremultiply(&mut surf, w, h)
+}
+
+/// Cairo-Fläche -> BGRA ohne Vormultiplikation (so erwartet es GStreamer)
+fn unpremultiply(surf: &mut cairo::ImageSurface, w: u32, h: u32) -> Option<Vec<u8>> {
+    surf.flush();
     let stride = surf.stride() as usize;
     let data = surf.data().ok()?;
     let wu = w as usize;
@@ -61,6 +106,8 @@ mod imp {
     #[derive(Default)]
     pub struct WsImage {
         pub path: Mutex<String>,
+        /// Whiteboard-Abschnitt: zerlegte Beschreibung (Text, Elemente)
+        pub(super) board: Mutex<(String, Vec<BoardEntry>)>,
         pub roll: Mutex<(String, super::super::roll::Roll)>,
         pub(super) cache: Mutex<Option<Cache>>,
     }
@@ -118,15 +165,25 @@ mod imp {
         fn transform_frame_ip(&self, frame: &mut gst_video::VideoFrameRef<&mut gst::BufferRef>) -> Result<gst::FlowSuccess, gst::FlowError> {
             let path = self.path.lock().unwrap().clone();
             let (w, h) = (frame.width(), frame.height());
+            let t = frame.buffer().pts().map(|p| p.nseconds() as f64 / 1e9).unwrap_or(0.0);
+            // Whiteboard-Abschnitt: Schlüssel = Beschreibung + Zahl der sichtbaren Elemente
+            let board = path.strip_prefix("board:").map(|desc| {
+                let mut b = self.board.lock().unwrap();
+                if b.0 != desc { *b = (desc.to_string(), parse_board(desc)); }
+                b.1.iter().take_while(|e| e.t <= t + 1e-4).count()
+            });
+            let key = match board { Some(n) => format!("{path}#{n}"), None => path.clone() };
             let mut guard = self.cache.lock().unwrap();
-            let rebuild = match guard.as_ref() { Some(c) => c.path != path || c.w != w || c.h != h, None => true };
+            let rebuild = match guard.as_ref() { Some(c) => c.path != key || c.w != w || c.h != h, None => true };
             if rebuild {
-                let data = if path.is_empty() { None } else { load(&path, w, h) };
-                *guard = Some(Cache { path, w, h, data: data.unwrap_or_else(|| vec![0u8; w as usize * h as usize * 4]) });
+                let data = match board {
+                    Some(n) => { let b = self.board.lock().unwrap(); if n == 0 { None } else { compose_board(&b.1, n, w, h) } }
+                    None => if path.is_empty() { None } else { load(&path, w, h) },
+                };
+                *guard = Some(Cache { path: key, w, h, data: data.unwrap_or_else(|| vec![0u8; w as usize * h as usize * 4]) });
             }
             let c = guard.as_ref().unwrap();
             let roll = self.roll.lock().unwrap().1;
-            let t = frame.buffer().pts().map(|p| p.nseconds() as f64 / 1e9).unwrap_or(0.0);
             let stride = frame.plane_stride()[0] as usize;
             let data = frame.plane_data_mut(0).map_err(|_| gst::FlowError::Error)?;
             let row = w as usize * 4;

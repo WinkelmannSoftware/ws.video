@@ -18,6 +18,9 @@ pub enum Kind {
     Blur,
     /// Freihand-Strich (Punkte relativ zum Rechteck des Clips)
     Stroke,
+    /// Whiteboard-Abschnitt: alle Elemente eines Abschnitts in einem Clip. Jedes Element erscheint
+    /// zu seiner Zeit und bleibt bis zum Ende des Clips (`Clip::board`).
+    Board,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Kind::Arrow => "Pfeil",
             Kind::Blur => "Weichzeichner",
             Kind::Stroke => "Freihand",
+            Kind::Board => "Whiteboard",
         }
     }
 }
@@ -325,6 +329,24 @@ pub struct Clip {
     /// Form, Pfeil: wie von Hand gezeichnet
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hand: bool,
+    /// Whiteboard-Abschnitt: die Elemente (nur bei `Kind::Board`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board: Vec<BoardItem>,
+}
+
+/// Ein Element eines Whiteboard-Abschnitts (Pfeil, Rahmen, Text, Projektkarte, Symbol …)
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct BoardItem {
+    /// Kennung aus der Aufnahme (z. B. `w3`)
+    pub id: String,
+    /// Sekunden ab Beginn des Clips, ab denen das Element zu sehen ist
+    pub t: f64,
+    /// Zustand wie in `whiteboard.v1.jsonl` (Koordinaten 0..1 der Tafel, also des Clip-Rechtecks)
+    pub state: serde_json::Value,
+    /// ausgeblendet (bleibt in der Liste, kommt aber nicht ins Video)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
 }
 
 fn is_zero(v: &f64) -> bool { *v == 0.0 }
@@ -402,6 +424,7 @@ impl Default for Clip {
             wb_author: String::new(),
             curve: 0.0,
             hand: false,
+            board: Vec::new(),
         }
     }
 }

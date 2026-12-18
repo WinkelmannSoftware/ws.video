@@ -12,6 +12,8 @@ pub struct ScreenSource {
     pub position: Option<(i32, i32)>,
     pub cursor_hidden: bool,
     pub restore_token: Option<String>,
+    /// Ein Fenster statt eines ganzen Monitors wurde gewählt
+    pub window: bool,
 }
 
 impl ScreenSource {
@@ -46,6 +48,7 @@ impl ScreenSource {
             position: stream.position(),
             cursor_hidden: cursor_really_hidden,
             restore_token: response.restore_token().map(|s| s.to_string()),
+            window: stream.source_type() == Some(SourceType::WINDOW),
             proxy,
             session,
         })

@@ -115,6 +115,7 @@ fn kind_color(k: Kind) -> (f64, f64, f64) {
         Kind::Image => (0.50, 0.36, 0.74),
         Kind::Text | Kind::Shape | Kind::Arrow | Kind::Stroke => (0.76, 0.47, 0.18),
         Kind::Blur => (0.42, 0.45, 0.52),
+        Kind::Board => (0.05, 0.55, 0.42),
     }
 }
 
@@ -273,6 +274,18 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
                     let _ = cr.stroke();
                 }
             }
+            // Whiteboard-Abschnitt: ein Strich je Element an der Stelle, an der es erscheint
+            if c.kind == Kind::Board {
+                let chosen = if sel { st.board_item.clone() } else { None };
+                for it in &c.board {
+                    let tx = g.x(c.start + crate::annot::board_item_time(c, it));
+                    if tx < x0 || tx > x1 { continue; }
+                    let mine = chosen.as_deref() == Some(it.id.as_str());
+                    cr.set_source_rgba(1.0, 1.0, 1.0, if it.off { 0.3 } else if mine { 1.0 } else { 0.8 });
+                    cr.rectangle(tx.floor(), y + TRACK_H * 0.45, if mine { 3.0 } else { 2.0 }, TRACK_H * 0.5 - 3.0);
+                    let _ = cr.fill();
+                }
+            }
             if offline.contains(&c.id) {
                 cr.set_source_rgba(0.8, 0.1, 0.1, 0.55);
                 let _ = cr.paint();
@@ -281,7 +294,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             let name = if offline.contains(&c.id) {
                 // ehrlich bleiben: Die Datei kann auch da sein und sich nur nicht laden lassen
                 if c.kind.is_media() && !std::path::Path::new(&c.path).exists() { format!("Datei fehlt: {}", c.name) } else { format!("Nicht ladbar: {}", c.name) }
-            } else if c.kind == Kind::Text { c.text.replace('\n', " ") } else { c.name.clone() };
+            } else if c.kind == Kind::Text { c.text.replace('\n', " ") } else if c.kind == Kind::Board { format!("{} · {} Elemente", c.name, c.board.iter().filter(|i| !i.off).count()) } else { c.name.clone() };
             let tx = text_x.max(HEADER_W + 6.0).min(x1 - 20.0);
             if x1 - tx > 24.0 {
                 super::draw_text(cr, &name, tx, y + 5.0, 11.0, (1.0, 1.0, 1.0, 0.95), true, x1 - tx - 6.0);

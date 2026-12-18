@@ -57,6 +57,7 @@ pub struct Props {
     updating: Cell<bool>,
     shown_clip: Cell<u64>,
     cursor_cache: RefCell<HashMap<String, Rc<CursorData>>>,
+    board: Rc<super::boardpanel::BoardPanel>,
     s_project: gtk::Box, s_head: gtk::Box, s_geo: gtk::Box, s_crop: gtk::Box, s_shape: gtk::Box, s_chroma: gtk::Box, s_bg: gtk::Box, bg_mode: gtk::DropDown, b_bg: gtk::Button, s_fade: gtk::Box,
     s_anim: gtk::Box, s_audio: gtk::Box, s_text: gtk::Box, s_colors: gtk::Box, s_arrow: gtk::Box, s_blur: gtk::Box, s_cursor: gtk::Box,
     title: gtk::Label, name: gtk::Entry, time_info: gtk::Label,
@@ -119,6 +120,9 @@ impl Props {
         let time_info = label("", "ws-dim ws-small");
         s_head.append(&time_info);
         root.append(&s_head);
+
+        // Whiteboard-Abschnitt: Liste der Elemente
+        let board = super::boardpanel::BoardPanel::new(ed, &root);
 
         // Position und Größe
         let s_geo = section(&root, "Position und Größe");
@@ -432,9 +436,11 @@ impl Props {
             let order: [&gtk::Box; 15] = [&s_head, &s_text, &s_colors, &s_arrow, &s_blur, &s_geo, &s_anim, &s_cursor, &s_shape, &s_bg, &s_crop, &s_chroma, &s_look, &s_fade, &s_audio];
             let mut prev: gtk::Widget = s_project.clone().upcast();
             for b in order { root.reorder_child_after(b, Some(&prev)); prev = b.clone().upcast(); }
+            // Whiteboard-Abschnitt: die Liste der Elemente gleich unter dem Kopf
+            root.reorder_child_after(&board.root, Some(&s_head));
         }
         let p = Rc::new(Props {
-            root, ed: Rc::downgrade(ed), updating: Cell::new(false), shown_clip: Cell::new(0), cursor_cache: RefCell::new(HashMap::new()),
+            root, ed: Rc::downgrade(ed), updating: Cell::new(false), shown_clip: Cell::new(0), cursor_cache: RefCell::new(HashMap::new()), board,
             s_project, s_head, s_geo, s_crop, s_shape, s_chroma, s_bg, bg_mode, b_bg, s_fade, s_anim, s_audio, s_text, s_colors, s_arrow, s_blur, s_cursor,
             title, name, time_info, x, y, w, h, opacity, crop, shape, radius, border, border_color, shadow, border_row, b_circle: b_circle.clone(),
             chroma, chroma_color, chroma_tol, fade_in, fade_out, fade_in_kind, fade_out_kind, anim_list, volume, muted, volume_label,
@@ -806,6 +812,9 @@ impl Props {
         });
     }
 
+    /// Schreibmarke in das Textelement des Whiteboard-Abschnitts
+    pub fn focus_board_text(&self) { self.board.focus_text(); }
+
     pub fn focus_text(&self) {
         self.text.grab_focus();
         let b = self.text.buffer();
@@ -892,6 +901,7 @@ impl Props {
             None => {
                 for b in [&self.s_head, &self.s_geo, &self.s_crop, &self.s_shape, &self.s_chroma, &self.s_bg, &self.s_fade, &self.s_anim, &self.s_audio, &self.s_text, &self.s_colors, &self.s_arrow, &self.s_blur, &self.s_cursor, &self.s_look] { vis(b, false); }
                 vis(&self.s_project, true);
+                self.board.refresh(ed, None);
                 self.shown_clip.set(0);
                 let idx = SIZES.iter().position(|s| s.0 == pw && s.1 == pht).unwrap_or(SIZES.len());
                 self.proj_size.set_selected(idx as u32);
@@ -912,7 +922,8 @@ impl Props {
                 self.bg_mode.set_selected(c.bg_mode.index());
                 self.b_bg.set_label(&if c.bg_image.is_empty() { "Bild wählen …".to_string() } else { format!("Bild: {}", std::path::Path::new(&c.bg_image).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()) });
                 vis(&self.s_fade, c.kind != Kind::Blur);
-                vis(&self.s_anim, visual && c.kind != Kind::Blur);
+                vis(&self.s_anim, visual && !matches!(c.kind, Kind::Blur | Kind::Board));
+                self.board.refresh(ed, if multi { None } else { Some(&c) });
                 vis(&self.s_audio, c.carries_audio());
                 vis(&self.s_text, c.kind == Kind::Text);
                 vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow | Kind::Stroke));
@@ -920,7 +931,7 @@ impl Props {
                 self.hand.set_visible(matches!(c.kind, Kind::Arrow | Kind::Shape));
                 self.b_card_file.set_visible(c.wb_card);
                 vis(&self.s_blur, c.kind == Kind::Blur);
-                vis(&self.s_look, visual && c.kind != Kind::Blur);
+                vis(&self.s_look, visual && !matches!(c.kind, Kind::Blur | Kind::Board));
                 self.pixelate.set_active(c.pixelate);
                 self.brightness.set_value(c.brightness * 100.0);
                 self.contrast.set_value(c.contrast * 100.0);

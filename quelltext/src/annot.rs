@@ -885,3 +885,123 @@ pub fn render_shadow(c: &Clip) -> Option<Rendered> {
     s.write_to_png(&mut f).ok()?;
     Some(rendered)
 }
+
+// ---- Whiteboard-Abschnitt (Kind::Board)
+
+thread_local! {
+    /// Schlüssel -> (PNG, Rechteck in Tafelpixeln); None = Element zeichnet nichts
+    static BOARD_ITEMS: std::cell::RefCell<std::collections::HashMap<u64, Option<(String, [f64; 4])>>> = Default::default();
+}
+
+/// Ein Whiteboard-Element auf eine Tafel der Größe `bw` × `bh` zeichnen (genau wie die Zeichenebene),
+/// auf den sichtbaren Teil zuschneiden und als PNG ablegen. Liefert Pfad und Rechteck in Tafelpixeln.
+pub fn board_item(st: &serde_json::Value, bw: f64, bh: f64) -> Option<(String, [f64; 4])> {
+    let key = format!("b1|{st}|{bw:.0}x{bh:.0}|{}", FONT_GEN.load(std::sync::atomic::Ordering::Relaxed));
+    let hk = hash_str(&key);
+    if let Some(v) = BOARD_ITEMS.with(|m| m.borrow().get(&hk).cloned()) { return v; }
+    let path = cache_dir().join(format!("b{hk:016x}.png"));
+    let meta = cache_dir().join(format!("b{hk:016x}.txt"));
+    let res = (|| {
+        if path.exists() {
+            if let Ok(s) = std::fs::read_to_string(&meta) {
+                let v: Vec<f64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                if v.len() == 4 { return Some((path.to_string_lossy().to_string(), [v[0], v[1], v[2], v[3]])); }
+            }
+        }
+        let (w, h) = (bw.ceil().max(1.0) as i32, bh.ceil().max(1.0) as i32);
+        let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
+        {
+            let cr = cairo::Context::new(&surf).ok()?;
+            crate::whiteboard::draw_object(&cr, st, bw, bh);
+        }
+        surf.flush();
+        let stride = surf.stride() as usize;
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, -1i32, -1i32);
+        {
+            let data = surf.data().ok()?;
+            for y in 0..h {
+                let row = &data[y as usize * stride..y as usize * stride + w as usize * 4];
+                let first = row.chunks_exact(4).position(|p| p[3] != 0);
+                if let Some(f) = first {
+                    let last = row.chunks_exact(4).rposition(|p| p[3] != 0).unwrap_or(f);
+                    x0 = x0.min(f as i32);
+                    x1 = x1.max(last as i32);
+                    y0 = y0.min(y);
+                    y1 = y;
+                }
+            }
+        }
+        if x1 < 0 { return None; }
+        let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
+        let out = cairo::ImageSurface::create(cairo::Format::ARgb32, cw, ch).ok()?;
+        {
+            let cr = cairo::Context::new(&out).ok()?;
+            cr.set_source_surface(&surf, -x0 as f64, -y0 as f64).ok()?;
+            cr.set_operator(cairo::Operator::Source);
+            cr.paint().ok()?;
+        }
+        let mut f = std::fs::File::create(&path).ok()?;
+        out.write_to_png(&mut f).ok()?;
+        let _ = std::fs::write(&meta, format!("{x0} {y0} {cw} {ch}"));
+        Some((path.to_string_lossy().to_string(), [x0 as f64, y0 as f64, cw as f64, ch as f64]))
+    })();
+    BOARD_ITEMS.with(|m| m.borrow_mut().insert(hk, res.clone()));
+    res
+}
+
+/// Zeit im Clip (wie sie `wsimage` sieht), ab der ein Element zu sehen ist
+pub fn board_item_time(c: &Clip, it: &crate::model::BoardItem) -> f64 { (it.t - c.inpoint).max(0.0) }
+
+/// Beschreibung für `wsimage`: "board:" und je Element "t,x,y,b,h,pfad" (x..h als Anteil des Clip-Rechtecks),
+/// nach der Zeit sortiert. Ein Element bleibt ab seiner Zeit bis zum Ende des Clips zu sehen.
+pub fn board_desc(c: &Clip) -> String {
+    let (bw, bh) = (c.w.max(1.0), c.h.max(1.0));
+    let mut items: Vec<&crate::model::BoardItem> = c.board.iter().filter(|i| !i.off).collect();
+    items.sort_by(|a, b| a.t.total_cmp(&b.t));
+    let parts: Vec<String> = items
+        .iter()
+        .filter_map(|it| {
+            let (p, r) = board_item(&it.state, bw, bh)?;
+            Some(format!("{:.4},{:.6},{:.6},{:.6},{:.6},{}", board_item_time(c, it), r[0] / bw, r[1] / bh, r[2] / bw, r[3] / bh, p))
+        })
+        .collect();
+    format!("board:{}", parts.join(";"))
+}
+
+/// Rechteck eines Elements in Projektpixeln (None = nichts zu sehen)
+pub fn board_item_rect(c: &Clip, it: &crate::model::BoardItem) -> Option<(f64, f64, f64, f64)> {
+    let (_, r) = board_item(&it.state, c.w.max(1.0), c.h.max(1.0))?;
+    Some((c.x + r[0], c.y + r[1], r[2], r[3]))
+}
+
+/// Oberstes sichtbares Element eines Whiteboard-Clips unter dem Punkt (Projektpixel) zur Zeit `t` (Zeitleiste)
+pub fn board_item_at(c: &Clip, t: f64, x: f64, y: f64) -> Option<String> {
+    let local = t - c.start;
+    let mut items: Vec<&crate::model::BoardItem> = c.board.iter().filter(|i| !i.off && board_item_time(c, i) <= local + 1e-6).collect();
+    items.sort_by(|a, b| a.t.total_cmp(&b.t));
+    for it in items.iter().rev() {
+        let Some(r) = board_item_rect(c, it) else { continue };
+        let m = 6.0;
+        if x >= r.0 - m && x <= r.0 + r.2 + m && y >= r.1 - m && y <= r.1 + r.3 + m { return Some(it.id.clone()); }
+    }
+    None
+}
+
+/// Kurzer Name eines Elements für Listen („Pfeil“, „Text: Hallo“, „Projektkarte: Ideen“ …)
+pub fn board_item_label(st: &serde_json::Value) -> String {
+    let s = |k: &str| st.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let first = |t: &str| t.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("").chars().take(40).collect::<String>();
+    match s("type").as_str() {
+        "arrow" => "Pfeil".into(),
+        "line" => "Linie".into(),
+        "rect" => "Rahmen".into(),
+        "ellipse" | "circle" => "Kreis".into(),
+        "pen" => if parse_color(&s("color")).3 < 0.95 { "Neonstift".into() } else { "Stift".into() },
+        "marker" => format!("Nummer {}", s("label")).trim().to_string(),
+        "icon" => format!("Symbol: {}", crate::sop::label(&s("icon")).unwrap_or("?")),
+        "text" => { let t = first(&s("text")); if t.is_empty() { "Text".into() } else { format!("Text: {t}") } }
+        "card" => { let t = crate::annot::card_parse(&s("text")).title; if t.is_empty() { "Projektkarte".into() } else { format!("Projektkarte: {t}") } }
+        "blur" => "Weichzeichner".into(),
+        other => other.to_string(),
+    }
+}

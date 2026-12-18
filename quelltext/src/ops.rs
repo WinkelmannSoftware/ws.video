@@ -169,6 +169,11 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String)
             if filmed {
                 p.marks.extend(section_marks(&lines, shift));
                 p.marks.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+                // Seit 0.19.0: die Elemente zusätzlich als eigene Ebene, ein Clip je Abschnitt.
+                // Fenster aufgenommen: Die Zeichenebene ist nicht im Video, die Ebene ist zu sehen.
+                // Bildschirm aufgenommen: Die Zeichnungen sind schon im Bild, die Ebene ist ausgeblendet.
+                let vdur = p.clips.iter().filter(|c| c.path == sc.path).map(|c| c.media_duration).fold(0.0, f64::max);
+                add_board_clips(&mut p, &lines, shift, shift + vdur);
             } else {
                 let vdur = p.clips.iter().filter(|c| c.path == sc.path).map(|c| c.media_duration).fold(0.0, f64::max);
                 let tm = crate::wsrec::TimeMap::default();
@@ -518,6 +523,109 @@ pub fn section_marks(lines: &[serde_json::Value], shift: f64) -> Vec<crate::mode
         out.push(crate::model::Mark { t: snap_frame(t(l), 30), label: format!("Abschnitt {n}"), cut: false });
     }
     out
+}
+
+/// Wie die Zeichenebene aufgenommen wurde (Zeile `{"op":"aufnahme"}` des Rekorders)
+pub struct BoardSource {
+    /// true = ein Fenster wurde aufgenommen (Zeichenebene nicht im Video)
+    pub window: bool,
+    /// Monitor des Fensters
+    pub monitor: String,
+    /// Lage der Tafel (des Monitors) im Projekt: x, y, Breite, Höhe als Anteil der Projektgröße
+    pub rect: [f64; 4],
+}
+
+pub fn board_source(lines: &[serde_json::Value]) -> BoardSource {
+    let f4 = |v: &serde_json::Value, k: &str| -> Option<[f64; 4]> {
+        let a = v.get(k)?.as_array()?;
+        Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?, a.get(3)?.as_f64()?])
+    };
+    let rec = lines.iter().find(|l| l.get("op").and_then(|o| o.as_str()) == Some("aufnahme"));
+    if let Some(l) = rec {
+        if l.get("art").and_then(|a| a.as_str()) == Some("fenster") {
+            if let (Some(w), Some(m)) = (f4(l, "fenster"), f4(l, "monitor_rect")) {
+                if w[2] > 0.0 && w[3] > 0.0 {
+                    // Projekt = Fenster: Monitor relativ zum Fenster, in Fenstergrößen gemessen
+                    let rect = [(m[0] - w[0]) / w[2], (m[1] - w[1]) / w[3], m[2] / w[2], m[3] / w[3]];
+                    let monitor = l.get("monitor").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                    return BoardSource { window: true, monitor, rect };
+                }
+            }
+        }
+        // Fenster aufgenommen, aber nicht gefunden: Die Zeichnungen fehlen im Video, also sichtbar über das ganze Bild
+        if l.get("art").and_then(|a| a.as_str()) == Some("fenster-unbekannt") {
+            return BoardSource { window: true, monitor: String::new(), rect: [0.0, 0.0, 1.0, 1.0] };
+        }
+    }
+    BoardSource { window: false, monitor: String::new(), rect: [0.0, 0.0, 1.0, 1.0] }
+}
+
+/// Whiteboard einer eigenen Aufnahme als Ebene: je Abschnitt (Knopf „Neuer Abschnitt“ oder „Alles löschen“)
+/// ein Clip auf der Spur „Whiteboard“. Jedes Element erscheint, wenn es angelegt wurde, in seinem letzten
+/// Zustand und bleibt bis zum Ende des Abschnitts; gelöschte Elemente und Laserpunkte fallen weg.
+/// Zeit der Zeilen = ms im Bildschirmvideo, `shift` = dessen Start im Projekt, `end` = Ende im Projekt.
+pub fn add_board_clips(p: &mut Project, lines: &[serde_json::Value], shift: f64, end: f64) -> Vec<u64> {
+    use serde_json::Value;
+    let src = board_source(lines);
+    let fps = p.fps.max(1);
+    let (pw, ph) = (p.width as f64, p.height as f64);
+    let rect = (src.rect[0] * pw, src.rect[1] * ph, src.rect[2] * pw, src.rect[3] * ph);
+    let op = |l: &Value| l.get("op").and_then(|o| o.as_str()).unwrap_or("").to_string();
+    let time = |l: &Value| l.get("t").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0 + shift;
+    // Elemente des laufenden Abschnitts: (ID, Zeit, Zustand)
+    let mut cur: Vec<(String, f64, serde_json::Map<String, Value>)> = Vec::new();
+    let mut sections: Vec<(Vec<(String, f64, serde_json::Map<String, Value>)>, f64)> = Vec::new();
+    // Monitor je Element (zwei Zeichenebenen bei zwei Monitoren)
+    let mut mon_of: std::collections::HashMap<String, String> = Default::default();
+    for l in lines {
+        let id = l.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match op(l).as_str() {
+            "add" => {
+                let mut m = l.as_object().cloned().unwrap_or_default();
+                for k in ["op", "t", "monitor"] { m.remove(k); }
+                if m.get("type").and_then(|t| t.as_str()) == Some("pointer") { continue; }
+                if let Some(mon) = l.get("monitor").and_then(|m| m.as_str()) { mon_of.insert(id.clone(), mon.to_string()); }
+                if src.window && !src.monitor.is_empty() && mon_of.get(&id).map(|m| m != &src.monitor).unwrap_or(false) { continue; }
+                cur.retain(|e| e.0 != id);
+                cur.push((id, time(l), m));
+            }
+            "update" => {
+                if let Some(e) = cur.iter_mut().find(|e| e.0 == id) {
+                    if let Some(o) = l.as_object() {
+                        for (k, v) in o { if !matches!(k.as_str(), "op" | "t" | "id" | "monitor") { e.2.insert(k.clone(), v.clone()); } }
+                    }
+                }
+            }
+            "remove" => cur.retain(|e| e.0 != id),
+            "clear" | "abschnitt" => {
+                // bei zwei Zeichenebenen leert jede nur ihre eigenen Elemente
+                let mon = l.get("monitor").and_then(|m| m.as_str()).unwrap_or("");
+                let (gone, keep): (Vec<_>, Vec<_>) = cur.drain(..).partition(|e| mon.is_empty() || mon_of.get(&e.0).map(|m| m == mon).unwrap_or(true));
+                cur = keep;
+                if !gone.is_empty() { sections.push((gone, time(l))); }
+            }
+            _ => {}
+        }
+    }
+    if !cur.is_empty() { sections.push((cur, end)); }
+    let mut ids = Vec::new();
+    if sections.is_empty() { return ids; }
+    let name = if src.window { "Whiteboard" } else { "Whiteboard (schon im Video)" };
+    let track = p.add_track(name);
+    if !src.window { if let Some(t) = p.tracks.iter_mut().find(|t| t.id == track) { t.hidden = true; } }
+    for (n, (items, until)) in sections.into_iter().enumerate() {
+        let first = items.iter().map(|e| e.1).fold(f64::MAX, f64::min);
+        let start = snap_frame(first.max(0.0), fps);
+        let stop = snap_frame(until.min(end.max(start)), fps).max(start + 1.0 / fps as f64);
+        let id = p.new_id();
+        let board = items.into_iter().map(|(iid, t, st)| BoardItem { id: iid, t: (t - start).max(0.0), state: Value::Object(st), off: false }).collect();
+        p.clips.push(Clip {
+            id, track, kind: Kind::Board, name: format!("Whiteboard: Abschnitt {}", n + 1),
+            start, duration: stop - start, x: rect.0, y: rect.1, w: rect.2, h: rect.3, board, ..Default::default()
+        });
+        ids.push(id);
+    }
+    ids
 }
 
 /// Projekt für den Export: Projektkarten mit der Kennzeichnung „Privat“ bleiben draußen.

@@ -225,6 +225,9 @@ fn shift_obj(st: &mut Value, dx: f64, dy: f64) -> Map<String, Value> {
     out
 }
 
+/// Objekt um (dx, dy) verschieben (Anteile der Tafel); für den Editor
+pub fn shift_state(st: &mut Value, dx: f64, dy: f64) { let _ = shift_obj(st, dx, dy); }
+
 /// Punkt auf dem Rand einer Form, auf dem Weg von `from` zur Mitte
 fn border_point(st: &Value, from: (f64, f64)) -> Option<(f64, f64)> {
     let r = obj_bbox(st)?;
@@ -2614,5 +2617,49 @@ mod tests {
         ];
         let m = crate::ops::section_marks(&lines, 1.0);
         assert_eq!(m.iter().map(|x| (x.label.as_str(), (x.t * 10.0).round() / 10.0)).collect::<Vec<_>>(), vec![("Abschnitt 1", 3.0), ("Abschnitt 2", 10.0)]);
+    }
+
+    #[test]
+    fn abschnitte_als_ebene() {
+        // Fenster 1000 × 500 bei (100, 50) auf einem Monitor 2000 × 1000 bei (0, 0)
+        let lines: Vec<Value> = vec![
+            json!({"op": "start", "t": 0, "im_bild": true}),
+            json!({"op": "aufnahme", "t": 0, "art": "fenster", "monitor": "DP-1", "fenster": [100, 50, 1000, 500], "monitor_rect": [0, 0, 2000, 1000]}),
+            json!({"op": "add", "t": 2000, "id": "w1", "monitor": "DP-1", "type": "rect", "rect": [0.1, 0.1, 0.2, 0.2], "color": "#ff0000"}),
+            json!({"op": "add", "t": 3000, "id": "w2", "monitor": "DP-1", "type": "text", "pos": [0.5, 0.5], "text": "Hallo"}),
+            json!({"op": "update", "t": 3500, "id": "w2", "text": "Hallo Welt"}),
+            json!({"op": "add", "t": 3600, "id": "w9", "monitor": "DP-1", "type": "pointer", "pos": [0.5, 0.5]}),
+            json!({"op": "add", "t": 4000, "id": "w3", "monitor": "DP-1", "type": "ellipse", "rect": [0.3, 0.3, 0.1, 0.1]}),
+            json!({"op": "remove", "t": 5000, "id": "w3"}),
+            json!({"op": "abschnitt", "t": 9000, "n": 2, "monitor": "DP-1"}),
+            json!({"op": "clear", "t": 9000, "monitor": "DP-1"}),
+            json!({"op": "add", "t": 12000, "id": "w4", "monitor": "DP-1", "type": "arrow", "from": [0.1, 0.1], "to": [0.3, 0.3]}),
+        ];
+        let mut p = crate::model::Project { width: 1000, height: 500, fps: 30, ..Default::default() };
+        let ids = crate::ops::add_board_clips(&mut p, &lines, 1.0, 21.0);
+        assert_eq!(ids.len(), 2);
+        let a = p.clip(ids[0]).unwrap();
+        assert_eq!(a.kind, crate::model::Kind::Board);
+        assert_eq!((a.start, (a.end() * 10.0).round() / 10.0), (3.0, 10.0));
+        assert_eq!(a.board.iter().map(|i| (i.id.as_str(), i.t)).collect::<Vec<_>>(), vec![("w1", 0.0), ("w2", 1.0)]);
+        assert_eq!(a.board[1].state.get("text").and_then(|t| t.as_str()), Some("Hallo Welt"));
+        // Tafel = Monitor relativ zum Fenster: (-100, -50), 2000 × 1000
+        assert_eq!((a.x, a.y, a.w, a.h), (-100.0, -50.0, 2000.0, 1000.0));
+        assert!(!p.track(a.track).unwrap().hidden);
+        let b = p.clip(ids[1]).unwrap();
+        assert_eq!((b.start, b.end()), (13.0, 21.0));
+        // Bildschirm aufgenommen: Ebene ausgeblendet, Tafel = ganzes Bild
+        let mut q = crate::model::Project { width: 2000, height: 1000, fps: 30, ..Default::default() };
+        let plain: Vec<Value> = lines.iter().filter(|l| l.get("op").and_then(|o| o.as_str()) != Some("aufnahme")).cloned().collect();
+        let ids = crate::ops::add_board_clips(&mut q, &plain, 0.0, 20.0);
+        let c = q.clip(ids[0]).unwrap();
+        assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 2000.0, 1000.0));
+        assert!(q.track(c.track).unwrap().hidden);
+        // Zeichnen und Treffer: Der Rahmen liegt bei 10 % der Tafel
+        let r = crate::annot::board_item_rect(a, &a.board[0]).expect("Rahmen sichtbar");
+        assert!((r.0 - (-100.0 + 200.0)).abs() < 6.0 && (r.1 - (-50.0 + 100.0)).abs() < 6.0, "{r:?}");
+        assert_eq!(crate::annot::board_item_at(a, 3.5, r.0 + 2.0, r.1 + 2.0).as_deref(), Some("w1"));
+        assert_eq!(crate::annot::board_item_at(a, 2.9, r.0 + 2.0, r.1 + 2.0), None);
+        assert!(crate::annot::board_desc(a).starts_with("board:0.0000,"));
     }
 }

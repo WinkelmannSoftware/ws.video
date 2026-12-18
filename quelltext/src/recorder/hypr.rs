@@ -106,3 +106,47 @@ pub fn monitors() -> Vec<Monitor> {
     }
     out
 }
+
+/// Fenster, das gerade aufgenommen wird: Lage und Größe (logische Pixel), Monitor (Name und Rechteck)
+pub struct RecWindow {
+    pub rect: [f64; 4],
+    pub monitor: String,
+    pub monitor_rect: [f64; 4],
+}
+
+/// Das Portal nennt bei einer Fenster-Aufnahme nur die Bildgröße (Bildpunkte). Gesucht wird das Fenster,
+/// dessen Größe mal Skalierung dazu passt; bei mehreren das zuletzt benutzte, sonst das aktive Fenster.
+pub fn recorded_window(size: Option<(i32, i32)>) -> Option<RecWindow> {
+    let mons: serde_json::Value = serde_json::from_str(&request("j/monitors")?).ok()?;
+    let clients: serde_json::Value = serde_json::from_str(&request("j/clients")?).ok()?;
+    let mons = mons.as_array()?;
+    let f = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let pair = |v: &serde_json::Value, k: &str| -> Option<(f64, f64)> { let a = v.get(k)?.as_array()?; Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)) };
+    let mon_of = |c: &serde_json::Value| mons.iter().find(|m| m.get("id").and_then(|x| x.as_i64()) == c.get("monitor").and_then(|x| x.as_i64()));
+    let mut best: Option<(i64, &serde_json::Value)> = None;
+    for c in clients.as_array()? {
+        if !c.get("mapped").and_then(|x| x.as_bool()).unwrap_or(true) || c.get("hidden").and_then(|x| x.as_bool()).unwrap_or(false) { continue; }
+        let Some((w, h)) = pair(c, "size") else { continue };
+        let Some(m) = mon_of(c) else { continue };
+        let scale = if f(m, "scale") > 0.0 { f(m, "scale") } else { 1.0 };
+        let hit = match size {
+            Some((sw, sh)) => ((w * scale).round() - sw as f64).abs() <= 4.0 && ((h * scale).round() - sh as f64).abs() <= 4.0,
+            None => false,
+        };
+        let focus = c.get("focusHistoryID").and_then(|x| x.as_i64()).unwrap_or(i64::MAX);
+        let rank = if hit { focus } else if focus == 0 { i64::MAX / 2 } else { continue };
+        if best.map(|b| rank < b.0).unwrap_or(true) { best = Some((rank, c)); }
+    }
+    let c = best?.1;
+    let m = mon_of(c)?;
+    let (x, y) = pair(c, "at")?;
+    let (w, h) = pair(c, "size")?;
+    let scale = if f(m, "scale") > 0.0 { f(m, "scale") } else { 1.0 };
+    let (mut pw, mut ph) = (f(m, "width"), f(m, "height"));
+    if (f(m, "transform") as i32) % 2 == 1 { std::mem::swap(&mut pw, &mut ph); }
+    Some(RecWindow {
+        rect: [x, y, w, h],
+        monitor: m.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        monitor_rect: [f(m, "x"), f(m, "y"), pw / scale, ph / scale],
+    })
+}

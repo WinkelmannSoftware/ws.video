@@ -52,6 +52,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - Textmarker in Gelb, Rot, Grün, Blau und Grau (Auswahl beim Klick auf das Werkzeug).
 - Mausklicks erscheinen als neongelber Ring auf der Zeichenebene; im Editor ist Neongelb jetzt die Grundfarbe der Klick-Anzeige.
 
+### Whiteboard als eigene Ebene ab 0.19.0
+
+- **Im Editor eigene Spur „Whiteboard“.** Je Abschnitt ein Clip „Whiteboard: Abschnitt n“. Jedes Element erscheint zu dem Zeitpunkt, an dem du es gezeichnet hast, und bleibt bis zum Ende des Abschnitts stehen. Erst beim Export wird alles zu einem Video zusammengesetzt.
+- **Jedes Element einzeln korrigieren:** Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Doppelklick ändert den Text, Entf löscht es. Rechts steht die Liste aller Elemente mit Zeitpunkt (Klick springt hin), Auge (ausblenden, bleibt in der Liste) und Papierkorb; darunter Farbe und Text des gewählten Elements. Striche in der Zeitleiste zeigen, wann ein Element erscheint.
+- **Wichtig für die Aufnahme unter Hyprland 0.56:** Getrennt bleibt das Whiteboard nur, wenn du ein **Fenster** aufnimmst (im Auswahlfenster beim Start den Reiter „Windows“). Bei einer Aufnahme des **ganzen Bildschirms** filmt Hyprland die Zeichenebene mit, denn es kann sie dort nur schwarz übermalen. Dann liegt die Spur „Whiteboard (schon im Video)“ ausgeblendet im Projekt, zum Nachlesen und Dokumentieren.
+- Der Rekorder merkt sich in `whiteboard.v1.jsonl` (erste Zeile `"op":"aufnahme"`), ob ein Fenster oder der Bildschirm aufgenommen wurde und wo das Fenster lag. Die Lage wird beim Start gemessen; das Fenster während der Aufnahme nicht verschieben.
+
 ### Editor-Aufteilung ab 0.18.1
 
 Linke Leiste, Vorschau, rechte Leiste und Zeitleiste sind durch Teiler getrennt, die man mit der Maus zieht. Ohne Ziehen passt sich die Aufteilung dem Fenster an: Auf großen Bildschirmen werden die Leisten breiter und die Zeitleiste höher. Gezogene Größen merkt sich WS.Video für das nächste Mal (`ed_left`, `ed_right`, `ed_bottom` in `~/.config/ws-video/einstellungen.json`, 0 = automatisch). Die Liste „Anmerkungen“ rollt jetzt; vorher machte sie das Fenster höher als den Bildschirm und schob die Zeitleiste hinaus.

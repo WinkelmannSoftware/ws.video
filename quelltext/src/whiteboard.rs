@@ -2859,7 +2859,7 @@ mod tests {
     fn sichtbar_am_abspielkopf() {
         use crate::model::{BoardItem, Clip, Kind};
         let mut c = Clip { kind: Kind::Board, start: 10.0, duration: 20.0, inpoint: 2.0, ..Default::default() };
-        let it = |id: &str, t: f64, off: bool| BoardItem { id: id.into(), t, state: json!({"type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}), off, until: None };
+        let it = |id: &str, t: f64, off: bool| BoardItem { id: id.into(), t, state: json!({"type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}), off, ..Default::default() };
         c.board = vec![it("b", 6.0, false), it("a", 3.0, false), it("x", 4.0, true)];
         // Zeit im Clip 0: Elemente bis t = inpoint (2,0) – keines
         assert!(crate::annot::board_visible(&c, 0.0).is_empty());
@@ -2933,5 +2933,53 @@ mod tests {
         assert_eq!(crate::annot::board_item_at(a, 3.5, r.0 + 2.0, r.1 + 2.0).as_deref(), Some("w1"));
         assert_eq!(crate::annot::board_item_at(a, 2.9, r.0 + 2.0, r.1 + 2.0), None);
         assert!(crate::annot::board_desc(a).starts_with("board:0.0000,"));
+    }
+
+    #[test]
+    fn elemente_in_zeilen() {
+        use crate::model::{BoardItem, Clip, Kind};
+        let it = |id: &str, t: f64, until: Option<f64>| BoardItem { id: id.into(), t, until, state: json!({"type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}), ..Default::default() };
+        // Abschnitt 10 s; w1 bleibt bis zum Ende, w2 von 2 bis 4, w3 ab 5 (Zeile von w2 ist frei), w4 ab 3
+        let c = Clip { kind: Kind::Board, duration: 10.0, w: 100.0, h: 100.0,
+            board: vec![it("w1", 0.0, None), it("w2", 2.0, Some(4.0)), it("w3", 5.0, Some(6.0)), it("w4", 3.0, None)], ..Default::default() };
+        let (lanes, n) = crate::annot::board_lanes(&c);
+        assert_eq!(n, 3);
+        assert_eq!(lanes, vec![0, 1, 1, 2]);
+        // Ein- und Ausblenden kommt in die Beschreibung fürs Video
+        let mut c2 = c.clone();
+        c2.board[1].fade_in = 0.5;
+        c2.board[1].fade_out = 0.25;
+        let desc = crate::annot::board_desc(&c2);
+        assert!(desc.split(';').any(|e| e.starts_with("2.0000,4.0000,2.0000,4.0000,0.5000,0.2500,")), "{desc}");
+    }
+
+    #[test]
+    fn alte_gemeinsame_spur_aufteilen() {
+        use crate::model::{Clip, Kind, Project};
+        let mut p = Project { fps: 30, ..Default::default() };
+        p.tracks.clear();
+        let wb = p.add_track("Whiteboard (schon im Video)");
+        p.tracks.iter_mut().find(|t| t.id == wb).unwrap().hidden = true;
+        let other = p.add_track("Bildschirm");
+        for (n, start) in [(2, 20.0), (1, 0.0), (3, 40.0)] {
+            let id = p.new_id();
+            p.clips.push(Clip { id, track: wb, kind: Kind::Board, name: format!("Whiteboard: Abschnitt {n}"), start, duration: 10.0, ..Default::default() });
+        }
+        let vid = p.new_id();
+        p.clips.push(Clip { id: vid, track: other, kind: Kind::Video, start: 0.0, duration: 60.0, ..Default::default() });
+        crate::ops::split_board_tracks(&mut p);
+        let names: Vec<&str> = p.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["Abschnitt 1 · Whiteboard (schon im Video)", "Abschnitt 2 · Whiteboard (schon im Video)", "Abschnitt 3 · Whiteboard (schon im Video)", "Bildschirm"]);
+        assert!(p.tracks[..3].iter().all(|t| t.hidden));
+        for (i, t) in p.tracks[..3].iter().enumerate() {
+            let on: Vec<&Clip> = p.clips.iter().filter(|c| c.track == t.id).collect();
+            assert_eq!(on.len(), 1);
+            assert_eq!(on[0].name, format!("Whiteboard: Abschnitt {}", i + 1));
+        }
+        assert_eq!(p.clip(vid).unwrap().track, other);
+        // zweites Laden ändert nichts mehr
+        let before = p.tracks.clone();
+        crate::ops::split_board_tracks(&mut p);
+        assert_eq!(p.tracks, before);
     }
 }

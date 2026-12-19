@@ -646,6 +646,7 @@ pub fn add_board_clips(p: &mut Project, lines: &[serde_json::Value], shift: f64,
             state: Value::Object(e.st),
             off: false,
             until: e.until.filter(|u| *u < stop - 1e-4).map(|u| r4((u - start).max(0.0))),
+            ..Default::default()
         }).collect();
         p.clips.push(Clip {
             id, track, kind: Kind::Board, name,
@@ -654,6 +655,33 @@ pub fn add_board_clips(p: &mut Project, lines: &[serde_json::Value], shift: f64,
         ids.push(id);
     }
     ids
+}
+
+/// Jeder Whiteboard-Abschnitt bekommt seine eigene Spur (Projekte aus 0.19.0 bis 0.21.0 hatten eine
+/// gemeinsame Spur „Whiteboard“). Die Spur heißt nach dem Abschnitt und liegt direkt über der alten.
+pub fn split_board_tracks(p: &mut Project) {
+    let tids: Vec<u64> = p.tracks.iter().map(|t| t.id).collect();
+    for tid in tids {
+        let mut boards: Vec<(u64, f64, String)> = p.clips.iter().filter(|c| c.track == tid && c.kind == Kind::Board).map(|c| (c.id, c.start, c.name.clone())).collect();
+        if boards.is_empty() { continue; }
+        boards.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let Some(ti) = p.track_index(tid) else { continue };
+        let old = p.tracks[ti].clone();
+        // nur Abschnitte auf der Spur: die erste bleibt (umbenannt), die übrigen bekommen neue Spuren darüber
+        let only = !p.clips.iter().any(|c| c.track == tid && c.kind != Kind::Board);
+        let tname = |name: &str| {
+            let n = name.rsplit(' ').next().filter(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty());
+            let base = match n { Some(n) => format!("Abschnitt {n} · Whiteboard"), None => "Whiteboard".to_string() };
+            if old.name.contains("schon im Video") { format!("{base} (schon im Video)") } else { base }
+        };
+        let rest = if only { &boards[1..] } else { &boards[..] };
+        if only && (rest.len() > 0 || old.name.starts_with("Whiteboard")) { p.tracks[ti].name = tname(&boards[0].2); }
+        for (k, (cid, _, name)) in rest.iter().enumerate() {
+            let id = p.new_id();
+            p.tracks.insert(ti + 1 + k, Track { id, name: tname(name), hidden: old.hidden, locked: old.locked, ..Default::default() });
+            if let Some(c) = p.clip_mut(*cid) { c.track = id; }
+        }
+    }
 }
 
 /// Projekt für den Export: Projektkarten mit der Kennzeichnung „Privat“ bleiben draußen.

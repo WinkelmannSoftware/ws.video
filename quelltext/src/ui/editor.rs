@@ -38,6 +38,8 @@ pub struct State {
     pub cut_all: bool,
     pub cut_hover: Option<(f64, u64, bool)>,
     pub clipboard: Vec<Clip>,
+    /// kopiertes Whiteboard-Element und seine Dauer in Sekunden (unendlich = bis zum Ende des Abschnitts)
+    pub item_clipboard: Option<(BoardItem, f64)>,
     pub canvas_drag: Option<canvas::Drag>,
     pub tl_drag: Option<timeline::Drag>,
     pub guides: Vec<(bool, f64)>,
@@ -697,7 +699,7 @@ impl Editor {
             root,
             st: RefCell::new(State {
                 project, path, dirty: false, sel: vec![], playhead: 0.0, undo: vec![], redo: vec![], tool: Tool::Select, view_zoom: 0.0, view_pan: (0.0, 0.0),
-                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], canvas_drag: None, tl_drag: None, guides: vec![], board_item: None, item_delta: (0.0, 0.0),
+                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], item_clipboard: None, canvas_drag: None, tl_drag: None, guides: vec![], board_item: None, item_delta: (0.0, 0.0),
             }),
             engine,
             canvas: canvas_area,
@@ -1796,12 +1798,67 @@ impl Editor {
     }
 
     pub fn copy(&self, cut: bool) {
+        // Ein Element eines Whiteboard-Abschnitts ausgewählt: nur das Element kopieren
+        let item = {
+            let st = self.st.borrow();
+            st.sel.first().filter(|_| st.sel.len() == 1).and_then(|id| st.project.clip(*id)).filter(|c| c.kind == Kind::Board)
+                .and_then(|c| st.board_item.as_deref().and_then(|iid| c.board.iter().find(|i| i.id == iid)).map(|it| {
+                    let until = crate::annot::board_item_until(c, it);
+                    let len = if until.is_finite() { (until - crate::annot::board_item_time(c, it)).max(0.0) } else { f64::INFINITY };
+                    (it.clone(), len)
+                }))
+        };
+        if let Some(item) = item {
+            let iid = item.0.id.clone();
+            { let mut st = self.st.borrow_mut(); st.item_clipboard = Some(item); st.clipboard.clear(); }
+            if cut { self.delete_board_item(&iid); } else { self.show_note("Element kopiert. Strg+V fügt es am Abspielkopf ein."); }
+            return;
+        }
         let clips: Vec<Clip> = { let st = self.st.borrow(); st.project.clips.iter().filter(|c| st.sel.contains(&c.id)).cloned().collect() };
         if clips.is_empty() { return; }
-        self.st.borrow_mut().clipboard = clips;
+        { let mut st = self.st.borrow_mut(); st.clipboard = clips; st.item_clipboard = None; }
         if cut { self.delete(false); }
     }
+
+    /// Kopiertes Whiteboard-Element einfügen: in den gewählten Abschnitt, sonst in den Abschnitt am
+    /// Abspielkopf. Es erscheint am Abspielkopf, etwas versetzt, damit es vom Original zu unterscheiden ist.
+    fn paste_board_item(&self, item: BoardItem, len: f64) -> bool {
+        let target = {
+            let st = self.st.borrow();
+            let ph = st.playhead;
+            let chosen = st.sel.first().and_then(|id| st.project.clip(*id)).filter(|c| c.kind == Kind::Board).map(|c| c.id);
+            chosen.or_else(|| st.project.clips.iter().filter(|c| c.kind == Kind::Board && ph >= c.start - 1e-6 && ph < c.end() - 1e-6).map(|c| c.id).next())
+        };
+        let Some(cid) = target else {
+            self.show_note("Zum Einfügen eines Whiteboard-Elements den Abspielkopf in einen Whiteboard-Abschnitt stellen.");
+            return true;
+        };
+        let ph = self.st.borrow().playhead;
+        let mut new_id = String::new();
+        self.edit(|p| {
+            let fps = p.fps;
+            let nid = format!("e{}", p.new_id());
+            let Some(c) = p.clip_mut(cid) else { return };
+            let frame = 1.0 / fps.max(1) as f64;
+            let a = ops::snap_frame((ph - c.start).clamp(0.0, (c.duration - frame).max(0.0)), fps);
+            let mut it = item;
+            it.id = nid.clone();
+            it.t = ((c.inpoint + a) * 10000.0).round() / 10000.0;
+            it.until = if len.is_finite() && a + len < c.duration - 1e-4 { Some(((c.inpoint + a + len.max(frame)) * 10000.0).round() / 10000.0) } else { None };
+            crate::whiteboard::shift_state(&mut it.state, 0.02, 0.02);
+            c.board.push(it);
+            new_id = nid;
+        });
+        if new_id.is_empty() { return true; }
+        self.select(Some(cid), false);
+        self.select_board_item(Some(new_id));
+        self.changed();
+        true
+    }
+
     pub fn paste(&self) {
+        let item = self.st.borrow().item_clipboard.clone();
+        if let Some((item, len)) = item { if self.paste_board_item(item, len) { return; } }
         let (clips, t) = { let st = self.st.borrow(); (st.clipboard.clone(), st.playhead) };
         if clips.is_empty() { return; }
         let first = clips.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);

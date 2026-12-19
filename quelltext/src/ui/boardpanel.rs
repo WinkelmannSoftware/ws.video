@@ -17,6 +17,8 @@ pub struct BoardPanel {
     color: gtk::ColorDialogButton,
     end_label: gtk::Label,
     end_clear: gtk::Button,
+    fade_in: gtk::SpinButton,
+    fade_out: gtk::SpinButton,
     /// Inhalt der Liste beim letzten Aufbau (gleich = nichts neu bauen)
     sig: RefCell<String>,
     updating: Cell<bool>,
@@ -37,7 +39,7 @@ impl BoardPanel {
         let root = vbox(6);
         root.set_margin_top(10);
         root.append(&label("Whiteboard-Elemente", "ws-h"));
-        let hint = label("Jeder Abschnitt ist eine eigene Ebene. Jedes Element erscheint zu seiner Zeit und bleibt bis zum Ende des Abschnitts (bei der Aufnahme Gelöschtes und der Zeiger bis zu ihrer Zeit). Klick in der Vorschau wählt ein Element, Ziehen verschiebt es, Entf löscht es. Doppelklick öffnet die Werkzeuge der Aufnahme: Text tippen, Karten bearbeiten, Größe ändern, Neues zeichnen.", "ws-dim ws-small");
+        let hint = label("Jeder Abschnitt ist eine eigene Spur, jedes Element darin ein eigener Balken: kein Video, sondern Text, Pfeil, Karte … und jederzeit bearbeitbar. In der Zeitleiste ziehen verschiebt ein Element in der Zeit, an den Kanten ändert es Beginn und Ende, die Punkte oben stellen Ein- und Ausblenden ein. In der Vorschau: Klick wählt, Ziehen verschiebt, Doppelklick öffnet die Werkzeuge der Aufnahme. Strg+C / Strg+V kopiert ein Element, Entf löscht es.", "ws-dim ws-small");
         hint.set_wrap(true);
         hint.set_xalign(0.0);
         root.append(&hint);
@@ -81,10 +83,32 @@ impl BoardPanel {
         let end_clear = gtk::Button::with_label("Bis zum Ende");
         end_clear.add_css_class("ws-small");
         end_clear.set_tooltip_text(Some("Das Element bleibt bis zum Ende des Abschnitts"));
-        erow.append(&end_label);
+        // Text oben, Knöpfe darunter, damit die rechte Leiste nicht breiter wird
+        edit.append(&end_label);
+        let sp3 = hbox(0);
+        sp3.set_hexpand(true);
+        erow.append(&sp3);
         erow.append(&end_here);
         erow.append(&end_clear);
         edit.append(&erow);
+        // Ein- und Ausblenden in Sekunden (je eine Zeile, damit die Leiste schmal bleibt)
+        let fade_row = |name: &str, tip: &str| {
+            let row = hbox(6);
+            let l = label(name, "ws-dim ws-small");
+            l.set_xalign(0.0);
+            l.set_hexpand(true);
+            row.append(&l);
+            let b = gtk::SpinButton::with_range(0.0, 5.0, 0.1);
+            b.set_digits(1);
+            b.set_width_chars(4);
+            b.set_tooltip_text(Some(tip));
+            row.append(&b);
+            row.append(&label("s", "ws-dim ws-small"));
+            edit.append(&row);
+            b
+        };
+        let fade_in = fade_row("Einblenden", "Sekunden, in denen das Element weich erscheint (0 = sofort)");
+        let fade_out = fade_row("Ausblenden", "Sekunden, in denen das Element weich verschwindet (0 = sofort)");
         let text_row = vbox(4);
         let text = gtk::TextView::new();
         text.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -115,11 +139,31 @@ impl BoardPanel {
                 e.edit_board_item(&item, |it| it.until = None);
             });
         }
-        let p = Rc::new(BoardPanel { root, list, edit, edit_title, text, text_row, color, end_label, end_clear, sig: RefCell::new(String::new()), updating: Cell::new(false), ed: Rc::downgrade(ed) });
+        let p = Rc::new(BoardPanel { root, list, edit, edit_title, text, text_row, color, end_label, end_clear, fade_in, fade_out, sig: RefCell::new(String::new()), updating: Cell::new(false), ed: Rc::downgrade(ed) });
         {
             // Tippen ändert das Element sofort (wie bei Text-Clips)
             let w = Rc::downgrade(&p);
             p.text.buffer().connect_changed(move |_| { if let Some(p) = w.upgrade() { if !p.updating.get() { p.apply_text(); } } });
+        }
+        for out in [false, true] {
+            let w = Rc::downgrade(&p);
+            let b = if out { p.fade_out.clone() } else { p.fade_in.clone() };
+            b.connect_value_changed(move |b| {
+                let Some(p) = w.upgrade() else { return };
+                if p.updating.get() { return; }
+                let Some(ed) = p.ed.upgrade() else { return };
+                let (Some(item), Some(cid)) = ({ let st = ed.st.borrow(); (st.board_item.clone(), st.sel.first().copied()) }) else { return };
+                let v = (b.value() * 100.0).round() / 100.0;
+                ed.edit_coalesced(&format!("board_fade:{cid}:{item}:{out}"), |pr| {
+                    let Some(c) = pr.clip_mut(cid) else { return };
+                    let dur = c.duration;
+                    let Some(it) = c.board.iter().find(|i| i.id == item).cloned() else { return };
+                    let len = (crate::annot::board_item_end(c, &it) - crate::annot::board_item_time(c, &it)).clamp(0.0, dur);
+                    if let Some(it) = c.board.iter_mut().find(|i| i.id == item) {
+                        if out { it.fade_out = v.min((len - it.fade_in).max(0.0)); } else { it.fade_in = v.min((len - it.fade_out).max(0.0)); }
+                    }
+                });
+            });
         }
         {
             let w = Rc::downgrade(&p);
@@ -156,7 +200,7 @@ impl BoardPanel {
         let (sel, fps) = { let st = ed.st.borrow(); (st.board_item.clone(), st.project.fps) };
         let mut items: Vec<&BoardItem> = c.board.iter().collect();
         items.sort_by(|a, b| a.t.total_cmp(&b.t));
-        let sig = format!("{}|{:.3}|{:.3}|{:?}|{}", c.id, c.start, c.inpoint, sel, items.iter().map(|i| format!("{}:{:.3}:{:?}:{}:{}", i.id, i.t, i.until, i.off, crate::annot::board_item_label(&i.state))).collect::<Vec<_>>().join(";"));
+        let sig = format!("{}|{:.3}|{:.3}|{:.3}|{:?}|{}", c.id, c.start, c.inpoint, c.duration, sel, items.iter().map(|i| format!("{}:{:.3}:{:?}:{}:{}", i.id, i.t, i.until, i.off, crate::annot::board_item_label(&i.state))).collect::<Vec<_>>().join(";"));
         if *self.sig.borrow() != sig {
             *self.sig.borrow_mut() = sig;
             while let Some(w) = self.list.first_child() { self.list.remove(&w); }
@@ -214,6 +258,8 @@ impl BoardPanel {
             let until = crate::annot::board_item_until(c, it);
             self.end_label.set_text(&if until.is_finite() { format!("Verschwindet bei {}", format_time(c.start + until.max(0.0), fps)) } else { "Bleibt bis zum Ende des Abschnitts".to_string() });
             self.end_clear.set_visible(until.is_finite());
+            if !self.fade_in.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) { self.fade_in.set_value(it.fade_in); }
+            if !self.fade_out.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) { self.fade_out.set_value(it.fade_out); }
             let col = it.state.get("color").and_then(|v| v.as_str()).unwrap_or("#ff3d3d");
             self.color.set_rgba(&super::rgba(col));
             let key = text_key(&it.state);

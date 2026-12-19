@@ -955,6 +955,27 @@ pub fn board_item_time(c: &Clip, it: &crate::model::BoardItem) -> f64 { (it.t - 
 /// Zeit im Clip, ab der ein Element wieder verschwindet (unendlich = bleibt bis zum Ende des Abschnitts)
 pub fn board_item_until(c: &Clip, it: &crate::model::BoardItem) -> f64 { it.until.map(|u| u - c.inpoint).unwrap_or(f64::INFINITY) }
 
+/// Ende eines Elements im Clip: wann es verschwindet, höchstens das Ende des Abschnitts
+pub fn board_item_end(c: &Clip, it: &crate::model::BoardItem) -> f64 { board_item_until(c, it).min(c.duration) }
+
+/// Zeilen der Elemente eines Abschnitts in der Zeitleiste: je Element (Index in `c.board`) die Zeile, dazu
+/// die Zahl der Zeilen. Gleichzeitig sichtbare Elemente liegen untereinander, ein Element nimmt die oberste
+/// Zeile, die zu seinem Beginn frei ist.
+pub fn board_lanes(c: &Clip) -> (Vec<usize>, usize) {
+    let mut order: Vec<usize> = (0..c.board.len()).collect();
+    order.sort_by(|&a, &b| board_item_time(c, &c.board[a]).total_cmp(&board_item_time(c, &c.board[b])).then(c.board[a].t.total_cmp(&c.board[b].t)));
+    let mut lane_of = vec![0usize; c.board.len()];
+    let mut ends: Vec<f64> = Vec::new();
+    for i in order {
+        let it = &c.board[i];
+        let (a, b) = (board_item_time(c, it), board_item_end(c, it).max(board_item_time(c, it) + 1e-3));
+        let k = match ends.iter().position(|e| *e <= a + 1e-6) { Some(k) => k, None => { ends.push(0.0); ends.len() - 1 } };
+        ends[k] = b;
+        lane_of[i] = k;
+    }
+    (lane_of, ends.len())
+}
+
 /// Ist das Element zur Zeit `t_local` (Sekunden ab Clipbeginn) zu sehen?
 pub fn board_item_shown(c: &Clip, it: &crate::model::BoardItem, t_local: f64) -> bool {
     !it.off && board_item_time(c, it) <= t_local + 1e-4 && t_local + 1e-4 < board_item_until(c, it)
@@ -1016,18 +1037,19 @@ pub fn board_visible(c: &Clip, t_local: f64) -> Vec<(String, serde_json::Value)>
     items.into_iter().map(|i| (i.id.clone(), board_state_at(&i.state, t_local + c.inpoint - i.t))).collect()
 }
 
-/// Beschreibung für `wsimage`: "board:" und je Bild "von,bis,x,y,b,h,pfad" (Zeiten ab Clipbeginn, `inf` =
-/// bis zum Ende; x..h als Anteil des Clip-Rechtecks), in Zeichenreihenfolge. Ein Element ist von seiner
-/// Zeit bis zu seinem Ende zu sehen; der Zeiger bekommt ein Bild je Stelle seines Wegs.
+/// Beschreibung für `wsimage`: "board:" und je Bild "von,bis,anfang,ende,ein,aus,x,y,b,h,pfad" (Zeiten ab
+/// Clipbeginn; von/bis = wann dieses Bild zu sehen ist, anfang/ende/ein/aus = Zeitraum des Elements und
+/// Dauer des Ein- und Ausblendens; x..h als Anteil des Clip-Rechtecks), in Zeichenreihenfolge. Der Zeiger
+/// bekommt ein Bild je Stelle seines Wegs.
 pub fn board_desc(c: &Clip) -> String {
     let (bw, bh) = (c.w.max(1.0), c.h.max(1.0));
     let mut items: Vec<&crate::model::BoardItem> = c.board.iter().filter(|i| !i.off).collect();
     items.sort_by(|a, b| a.t.total_cmp(&b.t));
-    let num = |v: f64| if v.is_finite() { format!("{v:.4}") } else { "inf".to_string() };
     let mut parts: Vec<String> = Vec::new();
     for it in items {
-        let (from, until) = (board_item_time(c, it), board_item_until(c, it));
-        if until <= from + 1e-4 { continue; }
+        let (from, end) = (board_item_time(c, it), board_item_end(c, it));
+        if end <= from + 1e-4 { continue; }
+        let span = format!("{:.4},{:.4},{:.4},{:.4}", from, end, it.fade_in.max(0.0), it.fade_out.max(0.0));
         let path = if it.state.get("type").and_then(|t| t.as_str()) == Some("pointer") { board_path(&it.state) } else { None };
         match path {
             Some(path) => {
@@ -1035,17 +1057,17 @@ pub fn board_desc(c: &Clip) -> String {
                 let base = it.t - c.inpoint;
                 for (k, q) in path.iter().enumerate() {
                     let a = (base + q.0).max(from);
-                    let b = path.get(k + 1).map(|n| base + n.0).unwrap_or(until).min(until);
+                    let b = path.get(k + 1).map(|n| base + n.0).unwrap_or(end).min(end);
                     if b <= a + 1e-4 { continue; }
                     let mut st = it.state.clone();
                     if let Some(o) = st.as_object_mut() { o.insert("pos".into(), serde_json::json!([q.1, q.2])); }
                     let Some((p, r)) = board_item_placed(&st, bw, bh) else { continue };
-                    parts.push(format!("{:.4},{},{:.6},{:.6},{:.6},{:.6},{}", a, num(b), r[0] / bw, r[1] / bh, r[2] / bw, r[3] / bh, p));
+                    parts.push(format!("{:.4},{:.4},{},{:.6},{:.6},{:.6},{:.6},{}", a, b, span, r[0] / bw, r[1] / bh, r[2] / bw, r[3] / bh, p));
                 }
             }
             None => {
                 let Some((p, r)) = board_item_placed(&it.state, bw, bh) else { continue };
-                parts.push(format!("{:.4},{},{:.6},{:.6},{:.6},{:.6},{}", from, num(until), r[0] / bw, r[1] / bh, r[2] / bw, r[3] / bh, p));
+                parts.push(format!("{:.4},{:.4},{},{:.6},{:.6},{:.6},{:.6},{}", from, end, span, r[0] / bw, r[1] / bh, r[2] / bw, r[3] / bh, p));
             }
         }
     }

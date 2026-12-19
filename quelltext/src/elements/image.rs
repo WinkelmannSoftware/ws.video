@@ -2,10 +2,10 @@
 //! Damit zeigt die Schnitt-Engine Anmerkungen (Text, Formen, Pfeile) und Schatten: Ändert sich das Bild,
 //! wird nur die Eigenschaft `img-path` gesetzt, die Zeitleiste selbst bleibt unverändert.
 //!
-//! Whiteboard-Abschnitt: `img-path` beginnt mit `board:` und nennt je Bild "von,bis,x,y,b,h,pfad"
-//! (getrennt durch `;`, in Zeichenreihenfolge, `bis` = `inf` für bis zum Ende). Zu sehen sind alle Bilder,
-//! deren Zeit erreicht und noch nicht vorbei ist; das Bild wird nur neu zusammengesetzt, wenn eines
-//! dazukommt oder wegfällt.
+//! Whiteboard-Abschnitt: `img-path` beginnt mit `board:` und nennt je Bild
+//! "von,bis,anfang,ende,ein,aus,x,y,b,h,pfad" (getrennt durch `;`, in Zeichenreihenfolge). Zu sehen sind alle
+//! Bilder, deren Zeit erreicht und noch nicht vorbei ist, beim Ein- und Ausblenden mit Deckkraft. Das Bild
+//! wird nur neu zusammengesetzt, wenn eines dazukommt, wegfällt oder seine Deckkraft sich ändert.
 use gst::glib;
 use gst::subclass::prelude::*;
 use gst_video::prelude::*;
@@ -40,22 +40,35 @@ fn load(path: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     unpremultiply(&mut surf, w, h)
 }
 
-/// Bild eines Whiteboard-Abschnitts: von `t` bis vor `u` zu sehen, Rechteck als Anteil des Bildes
-struct BoardEntry { t: f64, u: f64, r: [f64; 4], path: String }
+/// Bild eines Whiteboard-Abschnitts: von `t` bis vor `u` zu sehen; das Element, zu dem es gehört, steht von
+/// `a` bis `b` und blendet über `fi` Sekunden ein und `fo` Sekunden aus. Rechteck als Anteil des Bildes.
+struct BoardEntry { t: f64, u: f64, a: f64, b: f64, fi: f64, fo: f64, r: [f64; 4], path: String }
 
 fn parse_board(desc: &str) -> Vec<BoardEntry> {
     desc.split(';').filter_map(|p| {
-        let mut it = p.splitn(7, ',');
+        let mut it = p.splitn(11, ',');
         let mut n = || it.next().and_then(|v| v.trim().parse::<f64>().ok());
-        let (t, u, x, y, w, h) = (n()?, n()?, n()?, n()?, n()?, n()?);
+        let (t, u, a, b, fi, fo, x, y, w, h) = (n()?, n()?, n()?, n()?, n()?, n()?, n()?, n()?, n()?, n()?);
         let path = it.next()?.to_string();
-        Some(BoardEntry { t, u, r: [x, y, w, h], path })
+        Some(BoardEntry { t, u, a, b, fi, fo, r: [x, y, w, h], path })
     }).collect()
 }
 
-/// Nummern der Bilder, die zur Zeit `t` zu sehen sind
-fn board_shown(list: &[BoardEntry], t: f64) -> Vec<usize> {
-    list.iter().enumerate().filter(|(_, e)| e.t <= t + 1e-4 && t + 1e-4 < e.u).map(|(i, _)| i).collect()
+/// Deckkraft eines Bildes zur Zeit `t` (Ein- und Ausblenden des Elements)
+fn board_alpha(e: &BoardEntry, t: f64) -> f64 {
+    let mut k: f64 = 1.0;
+    if e.fi > 1e-4 { k = k.min(((t - e.a) / e.fi).clamp(0.0, 1.0)); }
+    if e.fo > 1e-4 { k = k.min(((e.b - t) / e.fo).clamp(0.0, 1.0)); }
+    k
+}
+
+/// Bilder, die zur Zeit `t` zu sehen sind: Nummer und Deckkraft in 64 Stufen (64 = voll)
+fn board_shown(list: &[BoardEntry], t: f64) -> Vec<(usize, u8)> {
+    list.iter().enumerate()
+        .filter(|(_, e)| e.t <= t + 1e-4 && t + 1e-4 < e.u)
+        .map(|(i, e)| (i, (board_alpha(e, t) * 64.0).round() as u8))
+        .filter(|(_, k)| *k > 0)
+        .collect()
 }
 
 thread_local! {
@@ -64,11 +77,11 @@ thread_local! {
 }
 
 /// Die gezeigten Bilder eines Abschnitts zu einem Bild zusammensetzen
-fn compose_board(list: &[BoardEntry], shown: &[usize], w: u32, h: u32) -> Option<Vec<u8>> {
+fn compose_board(list: &[BoardEntry], shown: &[(usize, u8)], w: u32, h: u32) -> Option<Vec<u8>> {
     let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).ok()?;
     {
         let cr = cairo::Context::new(&surf).ok()?;
-        for e in shown.iter().filter_map(|&i| list.get(i)) {
+        for (e, k) in shown.iter().filter_map(|&(i, k)| list.get(i).map(|e| (e, k))) {
             let png = PNGS.with(|m| {
                 let mut m = m.borrow_mut();
                 if let Some(s) = m.get(&e.path) { return Some(s.clone()); }
@@ -86,7 +99,7 @@ fn compose_board(list: &[BoardEntry], shown: &[usize], w: u32, h: u32) -> Option
             cr.scale(e.r[2] * w as f64 / pw, e.r[3] * h as f64 / ph);
             let _ = cr.set_source_surface(&png, 0.0, 0.0);
             cr.source().set_filter(cairo::Filter::Good);
-            let _ = cr.paint();
+            let _ = if k >= 64 { cr.paint() } else { cr.paint_with_alpha(k as f64 / 64.0) };
             let _ = cr.restore();
         }
     }
@@ -221,4 +234,22 @@ glib::wrapper! {
 
 pub fn register() -> Result<(), glib::BoolError> {
     gst::Element::register(None, "wsimage", gst::Rank::NONE, WsImage::static_type())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn einblenden_und_ausblenden() {
+        let l = parse_board("2.0000,4.0000,2.0000,4.0000,0.5000,0.2500,0.1,0.1,0.2,0.2,/tmp/a.png;0.0000,10.0000,0.0000,10.0000,0.0000,0.0000,0,0,1,1,/tmp/b.png");
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].path, "/tmp/a.png");
+        // am Anfang unsichtbar, nach 0,25 s halb, nach 0,5 s ganz, kurz vor dem Ende halb
+        assert_eq!(board_shown(&l, 2.0), vec![(1, 64)]);
+        assert_eq!(board_shown(&l, 2.25), vec![(0, 32), (1, 64)]);
+        assert_eq!(board_shown(&l, 3.0), vec![(0, 64), (1, 64)]);
+        assert_eq!(board_shown(&l, 3.875), vec![(0, 32), (1, 64)]);
+        assert_eq!(board_shown(&l, 4.0), vec![(1, 64)]);
+    }
 }

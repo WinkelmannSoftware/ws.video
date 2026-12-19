@@ -351,6 +351,11 @@ pub struct BoardItem {
     /// gelöscht oder ausgeblendet, der Zeiger nach dem Loslassen. None = bis zum Ende des Abschnitts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<f64>,
+    /// Sekunden zum Einblenden bzw. Ausblenden (0 = sofort da bzw. weg)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_in: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_out: f64,
 }
 
 fn is_zero(v: &f64) -> bool { *v == 0.0 }
@@ -553,6 +558,9 @@ pub struct Track {
     pub muted: bool,
     pub hidden: bool,
     pub locked: bool,
+    /// Whiteboard-Abschnitt: Elemente in der Zeitleiste zusammengeklappt (eine Zeile statt einer je Element)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -760,6 +768,8 @@ impl Project {
             }
             f.to_string()
         });
+        // Projekte aus 0.19.0 bis 0.21.0: Whiteboard-Abschnitte teilten sich eine Spur
+        crate::ops::split_board_tracks(&mut p);
         Ok(p)
     }
 }

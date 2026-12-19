@@ -160,7 +160,7 @@ fn apply(ed: &Editor, clip: u64, removed: &Rc<RefCell<HashMap<String, BoardItem>
                     Some(old) => (old.t, old.until),
                     None => ((ph - c.start).max(0.0) + c.inpoint, None),
                 };
-                c.board.push(BoardItem { id: id.clone(), t, state, off: false, until });
+                c.board.push(BoardItem { id: id.clone(), t, state, off: false, until, ..Default::default() });
             }
             "update" => {
                 if let (Some(it), Some(f)) = (c.board.iter_mut().find(|i| i.id == id), state.as_object()) {

@@ -60,6 +60,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Ende ändern:** Für das gewählte Element rechts „Hier ausblenden“ (verschwindet am Abspielkopf) oder „Bis zum Ende“ (bleibt bis zum Ende des Abschnitts).
 - Projekte, die mit 0.19.0 oder 0.20.0 angelegt wurden, behalten ihre gemeinsame Spur; neue Aufnahmen bekommen die neue Aufteilung.
 
+### Whiteboard-Elemente einzeln in der Zeitleiste ab 0.22.0
+
+- **Jedes Element ein eigener Balken.** In der Spur eines Abschnitts liegt jedes Element (Text, Pfeil, Rahmen, Projektkarte, Zeiger …) als eigener Balken vom Erscheinen bis zum Verschwinden. Elemente, die gleichzeitig zu sehen sind, stehen in Zeilen untereinander. Ein Element ist kein Video: Es bleibt als Text, Pfeil oder Karte gespeichert und ist jederzeit bearbeitbar.
+- **In der Zeitleiste:** Klick wählt ein Element, Ziehen verschiebt es in der Zeit, an den Kanten ändern sich Beginn und Ende (ganz nach rechts = bis zum Ende des Abschnitts), die Punkte oben am gewählten Balken stellen Ein- und Ausblenden ein. Doppelklick öffnet die Werkzeuge der Aufnahme mit diesem Element. Das Dreieck im Spurkopf klappt den Abschnitt auf eine Zeile zusammen.
+- **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
+- Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
+
 ### Whiteboard im Editor nachbearbeiten ab 0.20.0
 
 - **Dieselben Werkzeuge wie bei der Aufnahme.** Doppelklick auf einen Whiteboard-Abschnitt in der Vorschau (oder rechts „Whiteboard bearbeiten“) legt die Zeichenfläche mit der senkrechten Leiste über die Vorschau. Gezeigt wird, was am Abspielkopf zu sehen ist.

@@ -11,6 +11,18 @@ pub const HEADER_W: f64 = 150.0;
 pub const RULER_H: f64 = 28.0;
 pub const TRACK_H: f64 = 56.0;
 pub const GAP: f64 = 4.0;
+/// Whiteboard-Abschnitt: Kopfzeile über den Elementen und Höhe einer Zeile je Element
+const BOARD_HEAD: f64 = 20.0;
+const LANE_H: f64 = 22.0;
+
+/// Höhe einer Spur: Whiteboard-Abschnitte zeigen jedes Element in einer eigenen Zeile (gleichzeitige
+/// untereinander), außer die Spur ist zusammengeklappt
+fn track_h(p: &Project, tr: &Track) -> f64 {
+    if tr.collapsed { return TRACK_H; }
+    let lanes = p.clips.iter().filter(|c| c.track == tr.id && c.kind == Kind::Board).map(|c| crate::annot::board_lanes(c).1).max();
+    match lanes { Some(n) => (BOARD_HEAD + n as f64 * LANE_H + 6.0).max(TRACK_H), None => TRACK_H }
+}
+fn has_board(p: &Project, tr: &Track) -> bool { p.clips.iter().any(|c| c.track == tr.id && c.kind == Kind::Board) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TMode {
@@ -21,13 +33,15 @@ pub enum TMode {
     FadeIn, FadeOut,
     /// Balken einer Bewegung (Zoom, Schwenk): ganzen Balken verschieben bzw. am Ende die Dauer ziehen
     AnimMove(usize), AnimEnd(usize),
+    /// Element eines Whiteboard-Abschnitts (`Drag::item`): verschieben, Beginn, Ende, Ein- und Ausblenden
+    ItemMove, ItemTrimL, ItemTrimR, ItemFadeIn, ItemFadeOut,
 }
 impl TMode {
     pub fn is_effect(self) -> bool { matches!(self, TMode::FadeIn | TMode::FadeOut | TMode::AnimMove(_) | TMode::AnimEnd(_)) }
 }
 
 /// Hat der Clip Griffe zum Ein- und Ausblenden?
-fn can_fade(c: &Clip) -> bool { c.kind != Kind::Blur }
+fn can_fade(c: &Clip) -> bool { !matches!(c.kind, Kind::Blur | Kind::Board) }
 /// x-Lage der beiden Griffe (Ein, Aus). Sie sitzen etwas innerhalb der Kante, damit Trimmen daneben möglich bleibt.
 fn fade_handles(g: &Geo, c: &Clip) -> Option<(f64, f64)> {
     let (x0, x1) = (g.x(c.start), g.x(c.end()));
@@ -82,6 +96,8 @@ pub struct Drag {
     pub moved: bool,
     /// Clip soll beim Loslassen auf eine neue Spur
     pub new_track: bool,
+    /// Element eines Whiteboard-Abschnitts, das gezogen wird
+    pub item: Option<String>,
 }
 
 struct Geo {
@@ -89,23 +105,35 @@ struct Geo {
     scroll: f64,
     vscroll: f64,
     n: usize,
+    /// Höhe je Spur (Index n = Zeile „neue Spur“) und Abstand ihrer Oberkante vom Anfang der Spurliste
+    hs: Vec<f64>,
+    tops: Vec<f64>,
 }
 impl Geo {
     fn of(ed: &Editor) -> Geo {
         let st = ed.st.borrow();
-        Geo { pps: st.tl_pps, scroll: st.tl_scroll, vscroll: st.tl_vscroll, n: st.project.tracks.len() }
+        let p = &st.project;
+        let n = p.tracks.len();
+        let mut hs: Vec<f64> = p.tracks.iter().map(|t| track_h(p, t)).collect();
+        hs.push(TRACK_H);
+        let mut tops = vec![0.0; n + 1];
+        let mut acc = 0.0;
+        for i in (0..=n).rev() { tops[i] = acc; acc += hs[i] + GAP; }
+        Geo { pps: st.tl_pps, scroll: st.tl_scroll, vscroll: st.tl_vscroll, n, hs, tops }
     }
     fn x(&self, t: f64) -> f64 { HEADER_W + (t - self.scroll) * self.pps }
     fn t(&self, x: f64) -> f64 { ((x - HEADER_W) / self.pps + self.scroll).max(0.0) }
     /// y der Spur mit Index i (0 = unterste); i == n ist die leere Zeile „neue Spur“ ganz oben
-    fn y(&self, i: usize) -> f64 { RULER_H + GAP + (self.n - i) as f64 * (TRACK_H + GAP) - self.vscroll }
+    fn y(&self, i: usize) -> f64 { RULER_H + GAP + self.tops.get(i).copied().unwrap_or(0.0) - self.vscroll }
+    /// Höhe der Spur mit Index i
+    fn h(&self, i: usize) -> f64 { self.hs.get(i).copied().unwrap_or(TRACK_H) }
     fn track_at(&self, y: f64) -> Option<usize> {
         if y < RULER_H { return None; }
-        let row = ((y - RULER_H - GAP + self.vscroll) / (TRACK_H + GAP)).floor() as i64;
-        if row < 0 || row > self.n as i64 { return None; }
-        Some(self.n - row as usize)
+        let yy = y - RULER_H - GAP + self.vscroll;
+        if yy < 0.0 { return None; }
+        (0..=self.n).rev().find(|&i| yy >= self.tops[i] && yy < self.tops[i] + self.hs[i] + GAP)
     }
-    fn content_h(&self) -> f64 { RULER_H + GAP + (self.n + 1) as f64 * (TRACK_H + GAP) }
+    fn content_h(&self) -> f64 { RULER_H + GAP + self.tops.first().copied().unwrap_or(0.0) + self.hs.first().copied().unwrap_or(TRACK_H) + GAP }
 }
 
 fn kind_color(k: Kind) -> (f64, f64, f64) {
@@ -126,6 +154,184 @@ fn ruler_step(pps: f64) -> f64 {
     3600.0
 }
 
+/// Griffe zum Ein- und Ausblenden eines Elements (x), etwas innerhalb der Kanten
+fn item_fade_handles(g: &Geo, c: &Clip, it: &BoardItem) -> (f64, f64) {
+    let bx0 = g.x(c.start + crate::annot::board_item_time(c, it));
+    let bx1 = g.x(c.start + crate::annot::board_item_end(c, it)).max(bx0 + 3.0);
+    ((bx0 + it.fade_in * g.pps).clamp(bx0 + 8.0, (bx1 - 8.0).max(bx0 + 8.0)), (bx1 - it.fade_out * g.pps).clamp(bx0 + 8.0, (bx1 - 8.0).max(bx0 + 8.0)))
+}
+
+/// Whiteboard-Abschnitt: ein Band über die Dauer des Abschnitts, darin je Element ein Balken vom Erscheinen
+/// bis zum Verschwinden, gleichzeitige untereinander. Zusammengeklappt liegen alle Balken in einer Zeile.
+#[allow(clippy::too_many_arguments)]
+fn draw_board(cr: &cairo::Context, g: &Geo, st: &super::editor::State, c: &Clip, tr: &Track, y: f64, th: f64, sel: bool, dim: f64) {
+    let (x0, x1) = (g.x(c.start), g.x(c.end()));
+    let cw = (x1 - x0).max(2.0);
+    let (r, gg, b) = kind_color(Kind::Board);
+    let _ = cr.save();
+    super::rounded_rect(cr, x0 + 0.5, y + 1.5, cw - 1.0, th - 3.0, 6.0);
+    cr.set_source_rgba(r * dim, gg * dim, b * dim, if sel { 0.45 } else { 0.3 });
+    let _ = cr.fill_preserve();
+    cr.clip();
+    let n = c.board.iter().filter(|i| !i.off).count();
+    let tx = (x0 + 8.0).max(HEADER_W + 6.0);
+    if x1 - tx > 24.0 {
+        super::draw_text(cr, &format!("{} · {} Elemente", c.name, n), tx, y + 4.0, 10.5, (1.0, 1.0, 1.0, 0.9), true, x1 - tx - 6.0);
+    }
+    let chosen = if sel { st.board_item.clone() } else { None };
+    let (lanes, _) = crate::annot::board_lanes(c);
+    for (i, it) in c.board.iter().enumerate() {
+        let bx0 = g.x(c.start + crate::annot::board_item_time(c, it));
+        let bx1 = g.x(c.start + crate::annot::board_item_end(c, it)).max(bx0 + 3.0);
+        if bx1 < HEADER_W || bx0 > x1 { continue; }
+        let (by, bh) = if tr.collapsed { (y + BOARD_HEAD + 1.0, (th - BOARD_HEAD - 7.0).max(6.0)) } else { (y + BOARD_HEAD + lanes[i] as f64 * LANE_H, LANE_H - 4.0) };
+        let mine = chosen.as_deref() == Some(it.id.as_str());
+        let alpha = if it.off { 0.35 } else if tr.collapsed { 0.5 } else { 0.95 };
+        super::rounded_rect(cr, bx0 + 0.5, by, (bx1 - bx0 - 1.0).max(2.0), bh, 4.0);
+        cr.set_source_rgba(0.12 * dim, 0.78 * dim, 0.58 * dim, alpha);
+        let _ = cr.fill();
+        // Ein- und Ausblenden als Schräge
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.32);
+        if it.fade_in > 0.0 {
+            let fw = (it.fade_in * g.pps).min(bx1 - bx0);
+            cr.move_to(bx0, by);
+            cr.line_to(bx0 + fw, by);
+            cr.line_to(bx0, by + bh);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        if it.fade_out > 0.0 {
+            let fw = (it.fade_out * g.pps).min(bx1 - bx0);
+            cr.move_to(bx1, by);
+            cr.line_to(bx1 - fw, by);
+            cr.line_to(bx1, by + bh);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        if !tr.collapsed {
+            let lx = (bx0 + 6.0).max(HEADER_W + 4.0);
+            if bx1 - lx > 18.0 {
+                super::draw_text(cr, &crate::annot::board_item_label(&it.state), lx, by + 3.0, 10.0, (0.02, 0.09, 0.07, if it.off { 0.55 } else { 1.0 }), true, bx1 - lx - 4.0);
+            }
+        }
+        if mine {
+            super::rounded_rect(cr, bx0 + 0.5, by, (bx1 - bx0 - 1.0).max(2.0), bh, 4.0);
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.set_line_width(2.0);
+            let _ = cr.stroke();
+            if !tr.collapsed && bx1 - bx0 > 44.0 {
+                let (ha, hb) = item_fade_handles(g, c, it);
+                for (hx, on) in [(ha, it.fade_in > 0.0), (hb, it.fade_out > 0.0)] {
+                    cr.arc(hx, by + 5.0, 3.5, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, if on { 1.0 } else { 0.8 });
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.6);
+                    cr.set_line_width(1.0);
+                    let _ = cr.stroke();
+                }
+            }
+        }
+    }
+    let _ = cr.restore();
+    if sel && chosen.is_none() {
+        super::rounded_rect(cr, x0 + 1.0, y + 2.0, cw - 2.0, th - 4.0, 6.0);
+        cr.set_source_rgb(1.0, 1.0, 1.0);
+        cr.set_line_width(2.0);
+        let _ = cr.stroke();
+    }
+}
+
+/// Element eines Whiteboard-Abschnitts unter der Maus (nur aufgeklappte Spur): Clip, Element, Art des Ziehens
+fn item_at(ed: &Editor, g: &Geo, x: f64, y: f64) -> Option<(u64, String, TMode)> {
+    let st = ed.st.borrow();
+    let ti = g.track_at(y)?;
+    let tr = st.project.tracks.get(ti)?;
+    if tr.locked || tr.collapsed { return None; }
+    let ty = g.y(ti);
+    let lane = ((y - ty - BOARD_HEAD) / LANE_H).floor();
+    if lane < 0.0 || y - ty - BOARD_HEAD - lane * LANE_H > LANE_H - 3.0 { return None; }
+    for c in st.project.clips_on(tr.id).into_iter().filter(|c| c.kind == Kind::Board) {
+        if x < g.x(c.start) - 2.0 || x > g.x(c.end()) + 2.0 { continue; }
+        let (lanes, _) = crate::annot::board_lanes(c);
+        for (i, it) in c.board.iter().enumerate() {
+            if lanes[i] != lane as usize { continue; }
+            let bx0 = g.x(c.start + crate::annot::board_item_time(c, it));
+            let bx1 = g.x(c.start + crate::annot::board_item_end(c, it)).max(bx0 + 3.0);
+            if x < bx0 - 2.0 || x > bx1 + 2.0 { continue; }
+            let mine = st.sel.contains(&c.id) && st.board_item.as_deref() == Some(it.id.as_str());
+            let by = ty + BOARD_HEAD + lane * LANE_H;
+            if mine && bx1 - bx0 > 44.0 && y <= by + 10.0 {
+                let (ha, hb) = item_fade_handles(g, c, it);
+                let (da, db) = ((x - ha).abs(), (x - hb).abs());
+                if da <= 6.0 && da <= db { return Some((c.id, it.id.clone(), TMode::ItemFadeIn)); }
+                if db <= 6.0 { return Some((c.id, it.id.clone(), TMode::ItemFadeOut)); }
+            }
+            let mode = if bx1 - bx0 > 16.0 && x - bx0 < 6.0 { TMode::ItemTrimL } else if bx1 - bx0 > 16.0 && bx1 - x < 6.0 { TMode::ItemTrimR } else { TMode::ItemMove };
+            return Some((c.id, it.id.clone(), mode));
+        }
+    }
+    None
+}
+
+/// Element eines Whiteboard-Abschnitts ziehen: verschieben, Beginn oder Ende, Ein- und Ausblenden
+fn item_drag(ed: &Editor, g: &Geo, d: &Drag, iid: &str, dx: f64) {
+    use crate::annot::{board_item_end, board_item_time};
+    let Some(main) = d.origs.first().cloned() else { return };
+    let Some(o) = main.board.iter().find(|i| i.id == iid).cloned() else { return };
+    let (fps, ph) = { let st = ed.st.borrow(); (st.project.fps, st.playhead) };
+    let frame = 1.0 / fps.max(1) as f64;
+    let delta = dx / g.pps;
+    let tol = 8.0 / g.pps;
+    // Einrastpunkte im Clip: Abspielkopf, Anfang und Ende des Abschnitts, Anfang und Ende der übrigen Elemente
+    let mut pts = vec![ph - main.start, 0.0, main.duration];
+    for it in main.board.iter().filter(|i| i.id != iid) { pts.push(board_item_time(&main, it)); pts.push(board_item_end(&main, it)); }
+    let (a0, b0) = (board_item_time(&main, &o), board_item_end(&main, &o));
+    let len = (b0 - a0).max(frame);
+    let r4 = |v: f64| (v * 10000.0).round() / 10000.0;
+    ed.modify(true, |p| {
+        let Some(c) = p.clip_mut(main.id) else { return };
+        let Some(it) = c.board.iter_mut().find(|i| i.id == iid) else { return };
+        match d.mode {
+            TMode::ItemMove => {
+                let mut a = a0 + delta;
+                let ca = snap_to(&pts, a, tol).map(|v| v - a);
+                let cb = snap_to(&pts, a + len, tol).map(|v| v - (a + len));
+                match (ca, cb) {
+                    (Some(u), Some(v)) => a += if u.abs() <= v.abs() { u } else { v },
+                    (Some(u), None) => a += u,
+                    (None, Some(v)) => a += v,
+                    _ => {}
+                }
+                let a = snap_frame(a.clamp(0.0, (main.duration - frame).max(0.0)), fps);
+                it.t = r4(main.inpoint + a);
+                it.until = match o.until { Some(_) if a + len < main.duration - 1e-4 => Some(r4(main.inpoint + a + len)), _ => None };
+            }
+            TMode::ItemTrimL => {
+                let mut a = a0 + delta;
+                if let Some(v) = snap_to(&pts, a, tol) { a = v; }
+                let a = snap_frame(a.clamp(0.0, (b0 - frame).max(0.0)), fps);
+                it.t = r4(main.inpoint + a);
+            }
+            TMode::ItemTrimR => {
+                let mut b = b0 + delta;
+                if let Some(v) = snap_to(&pts, b, tol) { b = v; }
+                let b = snap_frame(b.clamp(a0 + frame, main.duration), fps);
+                it.until = if b >= main.duration - 1e-4 { None } else { Some(r4(main.inpoint + b)) };
+            }
+            TMode::ItemFadeIn => {
+                let v = snap_frame((o.fade_in + delta).clamp(0.0, (len - o.fade_out).max(0.0)), fps);
+                it.fade_in = if v < frame * 1.5 { 0.0 } else { r4(v) };
+            }
+            TMode::ItemFadeOut => {
+                let v = snap_frame((o.fade_out - delta).clamp(0.0, (len - o.fade_in).max(0.0)), fps);
+                it.fade_out = if v < frame * 1.5 { 0.0 } else { r4(v) };
+            }
+            _ => {}
+        }
+    });
+    ed.refresh_props();
+}
+
 fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
     let (w, h) = (w as f64, h as f64);
     let g = Geo::of(ed);
@@ -139,8 +345,8 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
     // Spurzeilen
     for i in 0..=g.n {
         let y = g.y(i);
-        if y + TRACK_H < RULER_H || y > h { continue; }
-        cr.rectangle(HEADER_W, y, w - HEADER_W, TRACK_H);
+        if y + g.h(i) < RULER_H || y > h { continue; }
+        cr.rectangle(HEADER_W, y, w - HEADER_W, g.h(i));
         if i == g.n { cr.set_source_rgba(1.0, 1.0, 1.0, 0.015); } else { super::theme::set(cr, "flaeche"); }
         let _ = cr.fill();
     }
@@ -156,10 +362,14 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             let mut y = g.y(ti);
             if let Some(d) = drag { if d.new_track && d.moved && d.clip == c.id { y = g.y(g.n); } }
             let (x0, x1) = (g.x(c.start), g.x(c.end()));
-            if x1 < HEADER_W || x0 > w || y + TRACK_H < RULER_H || y > h { continue; }
+            if x1 < HEADER_W || x0 > w || y + g.h(ti) < RULER_H || y > h { continue; }
             let sel = st.sel.contains(&c.id);
             let (r, gg, b) = kind_color(c.kind);
             let dim = if tr.hidden || (c.kind == Kind::Audio && tr.muted) { 0.55 } else { 1.0 };
+            if c.kind == Kind::Board {
+                draw_board(cr, &g, &st, c, tr, y, g.h(ti), sel, dim);
+                continue;
+            }
             let cw = (x1 - x0).max(2.0);
             let _ = cr.save();
             super::rounded_rect(cr, x0 + 0.5, y + 1.5, cw - 1.0, TRACK_H - 3.0, 6.0);
@@ -274,24 +484,6 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
                     let _ = cr.stroke();
                 }
             }
-            // Whiteboard-Abschnitt: ein Strich je Element an der Stelle, an der es erscheint
-            if c.kind == Kind::Board {
-                let chosen = if sel { st.board_item.clone() } else { None };
-                for it in &c.board {
-                    let tx = g.x(c.start + crate::annot::board_item_time(c, it));
-                    if tx > x1 { continue; }
-                    let mine = chosen.as_deref() == Some(it.id.as_str());
-                    cr.set_source_rgba(1.0, 1.0, 1.0, if it.off { 0.3 } else if mine { 1.0 } else { 0.8 });
-                    // Element verschwindet vor dem Ende des Abschnitts: dünne Linie bis dahin
-                    let until = crate::annot::board_item_until(c, it);
-                    if until.is_finite() {
-                        let ux = g.x(c.start + until.min(c.duration)).min(x1);
-                        if ux > tx + 1.0 && ux > x0 { cr.rectangle(tx.max(x0), y + TRACK_H * 0.95 - 4.0, ux - tx.max(x0), 1.5); }
-                    }
-                    if tx >= x0 { cr.rectangle(tx.floor(), y + TRACK_H * 0.45, if mine { 3.0 } else { 2.0 }, TRACK_H * 0.5 - 3.0); }
-                    let _ = cr.fill();
-                }
-            }
             if offline.contains(&c.id) {
                 cr.set_source_rgba(0.8, 0.1, 0.1, 0.55);
                 let _ = cr.paint();
@@ -300,7 +492,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             let name = if offline.contains(&c.id) {
                 // ehrlich bleiben: Die Datei kann auch da sein und sich nur nicht laden lassen
                 if c.kind.is_media() && !std::path::Path::new(&c.path).exists() { format!("Datei fehlt: {}", c.name) } else { format!("Nicht ladbar: {}", c.name) }
-            } else if c.kind == Kind::Text { c.text.replace('\n', " ") } else if c.kind == Kind::Board { format!("{} · {} Elemente", c.name, c.board.iter().filter(|i| !i.off).count()) } else { c.name.clone() };
+            } else if c.kind == Kind::Text { c.text.replace('\n', " ") } else { c.name.clone() };
             let tx = text_x.max(HEADER_W + 6.0).min(x1 - 20.0);
             if x1 - tx > 24.0 {
                 super::draw_text(cr, &name, tx, y + 5.0, 11.0, (1.0, 1.0, 1.0, 0.95), true, x1 - tx - 6.0);
@@ -325,7 +517,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             // Bereich gilt nur für einzelne Spuren
             for (i, tr) in p.tracks.iter().enumerate() {
                 if !st.range_tracks.contains(&tr.id) { continue; }
-                cr.rectangle(xa, g.y(i), xb - xa, TRACK_H);
+                cr.rectangle(xa, g.y(i), xb - xa, g.h(i));
                 cr.set_source_rgba(accent.0, accent.1, accent.2, 0.3);
                 let _ = cr.fill_preserve();
                 cr.set_source_rgba(accent.0, accent.1, accent.2, 0.9);
@@ -347,7 +539,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             let bw = text.chars().count() as f64 * 6.3 + 18.0;
             let bx = (ax - bw / 2.0).clamp(HEADER_W + 4.0, (w - bw - 4.0).max(HEADER_W + 4.0));
             let top = g.y(ti);
-            let by = if top - 26.0 > RULER_H { top - 25.0 } else { top + TRACK_H + 3.0 };
+            let by = if top - 26.0 > RULER_H { top - 25.0 } else { top + g.h(ti) + 3.0 };
             super::rounded_rect(cr, bx, by, bw, 22.0, 6.0);
             cr.set_source_rgba(0.0, 0.0, 0.0, 0.88);
             let _ = cr.fill_preserve();
@@ -358,7 +550,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             // Hilfslinie an der Stelle, die gezogen wird
             cr.set_source_rgba(accent.0, accent.1, accent.2, 0.8);
             cr.move_to(ax.round() + 0.5, top);
-            cr.line_to(ax.round() + 0.5, top + TRACK_H);
+            cr.line_to(ax.round() + 0.5, top + g.h(ti));
             let _ = cr.stroke();
         }
     }
@@ -433,17 +625,34 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
     cr.clip();
     for i in 0..=g.n {
         let y = g.y(i);
-        if y + TRACK_H < RULER_H || y > h { continue; }
+        if y + g.h(i) < RULER_H || y > h { continue; }
         if i == g.n {
             super::draw_text(cr, "Neue Spur: Clip hierher ziehen", 10.0, y + TRACK_H / 2.0 - 7.0, 10.5, (0.5, 0.51, 0.56, 1.0), false, HEADER_W - 16.0);
             continue;
         }
         let tr = &p.tracks[i];
-        cr.rectangle(0.0, y, HEADER_W - 1.0, TRACK_H);
+        cr.rectangle(0.0, y, HEADER_W - 1.0, g.h(i));
         super::theme::set(cr, "flaeche");
         let _ = cr.fill();
-        super::draw_text(cr, &tr.name, 10.0, y + 8.0, 12.0, (0.92, 0.92, 0.95, 1.0), true, HEADER_W - 18.0);
-        let icons_y = y + TRACK_H - 24.0;
+        let board = has_board(p, tr);
+        super::draw_text(cr, &tr.name, 10.0, y + 8.0, 12.0, (0.92, 0.92, 0.95, 1.0), true, HEADER_W - if board { 36.0 } else { 18.0 });
+        if board {
+            // Auf- und Zuklappen der Elemente: Dreieck rechts oben
+            let (cx, cy) = (HEADER_W - 18.0, y + 15.0);
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.75);
+            if tr.collapsed {
+                cr.move_to(cx - 3.0, cy - 5.0);
+                cr.line_to(cx + 4.0, cy);
+                cr.line_to(cx - 3.0, cy + 5.0);
+            } else {
+                cr.move_to(cx - 5.0, cy - 3.0);
+                cr.line_to(cx + 5.0, cy - 3.0);
+                cr.line_to(cx, cy + 4.0);
+            }
+            cr.close_path();
+            let _ = cr.fill();
+        }
+        let icons_y = y + g.h(i) - 24.0;
         let items: [(&str, &str, bool); 3] = [("eye", "eye-off", tr.hidden), ("speaker", "mute", tr.muted), ("lock", "lock", tr.locked)];
         for (k, (on, off, active)) in items.iter().enumerate() {
             let ix = 10.0 + k as f64 * 26.0;
@@ -481,7 +690,7 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
             for (i, tr) in p.tracks.iter().enumerate() {
                 if tr.locked || !(all || tr.id == track) { continue; }
                 cr.move_to(x, g.y(i));
-                cr.line_to(x, g.y(i) + TRACK_H);
+                cr.line_to(x, g.y(i) + g.h(i));
             }
             let _ = cr.stroke();
             let _ = cr.restore();
@@ -525,7 +734,7 @@ fn clip_at(ed: &Editor, g: &Geo, x: f64, y: f64) -> Option<(u64, TMode)> {
     let tr = st.project.tracks.get(ti)?;
     if tr.locked { return None; }
     let ty = g.y(ti);
-    if y < ty || y > ty + TRACK_H { return None; }
+    if y < ty || y > ty + g.h(ti) { return None; }
     let mut found: Option<&Clip> = None;
     for c in st.project.clips_on(tr.id) {
         let (x0, x1) = (g.x(c.start), g.x(c.end()));
@@ -612,6 +821,7 @@ fn drag_update(ed: &Editor, dx: f64, dy: f64) {
         ed.begin_change();
         if let Some(sd) = ed.st.borrow_mut().tl_drag.as_mut() { sd.moved = true; }
     }
+    if let Some(iid) = d.item.clone() { item_drag(ed, &g, &d, &iid, dx); return; }
     if d.mode.is_effect() {
         let fps = ed.st.borrow().project.fps;
         let Some(main) = d.origs.iter().find(|c| c.id == d.clip).cloned() else { return };
@@ -792,14 +1002,14 @@ pub fn setup(ed: &Rc<Editor>) {
             let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let fps = e.st.borrow().project.fps;
             let t = snap_frame(g.t(x), fps);
-            let mk = |mode: TMode, clip: u64, origs: Vec<Clip>| Drag { mode, clip, origs, start: (x, y), start_time: t, moved: false, new_track: false };
+            let mk = |mode: TMode, clip: u64, origs: Vec<Clip>| Drag { mode, clip, origs, start: (x, y), start_time: t, moved: false, new_track: false, item: None };
             if x >= HEADER_W && e.st.borrow().tl_cut {
                 // Schere: Klick schneidet, Ziehen markiert einen Bereich
                 let ph = e.st.borrow().playhead;
                 let (track, _) = cut_target(&e, &g, y, shift);
                 let tc = cut_time(&g, x, fps, ph);
                 if e.engine.borrow().is_playing() { e.pause(); }
-                e.st.borrow_mut().tl_drag = Some(Drag { mode: TMode::Cut, clip: track, origs: vec![], start: (x, y), start_time: tc, moved: false, new_track: false });
+                e.st.borrow_mut().tl_drag = Some(Drag { mode: TMode::Cut, clip: track, origs: vec![], start: (x, y), start_time: tc, moved: false, new_track: false, item: None });
                 return;
             }
             if y < RULER_H {
@@ -819,7 +1029,13 @@ pub fn setup(ed: &Rc<Editor>) {
                 if let Some(i) = g.track_at(y) {
                     if i < g.n {
                         let ty = g.y(i);
-                        if y >= ty + TRACK_H - 28.0 && y <= ty + TRACK_H {
+                        // Dreieck rechts oben: Elemente eines Whiteboard-Abschnitts auf- oder zuklappen
+                        let board = { let st = e.st.borrow(); st.project.tracks.get(i).map(|tr| has_board(&st.project, tr)).unwrap_or(false) };
+                        if board && x >= HEADER_W - 34.0 && y <= ty + 30.0 {
+                            e.modify(false, |p| { if let Some(tr) = p.tracks.get_mut(i) { tr.collapsed = !tr.collapsed; } });
+                            return;
+                        }
+                        if y >= ty + g.h(i) - 28.0 && y <= ty + g.h(i) {
                             let k = ((x - 6.0) / 26.0).floor() as i64;
                             if (0..3).contains(&k) {
                                 e.edit(|p| {
@@ -833,9 +1049,21 @@ pub fn setup(ed: &Rc<Editor>) {
                 }
                 return;
             }
+            if !ctrl {
+                if let Some((cid, iid, mode)) = item_at(&e, &g, x, y) {
+                    e.select(Some(cid), false);
+                    e.select_board_item(Some(iid.clone()));
+                    let orig = e.st.borrow().project.clip(cid).cloned();
+                    e.st.borrow_mut().tl_drag = Some(Drag { mode, clip: cid, origs: orig.into_iter().collect(), start: (x, y), start_time: t, moved: false, new_track: false, item: Some(iid) });
+                    e.timeline.queue_draw();
+                    return;
+                }
+            }
             match clip_at(&e, &g, x, y) {
                 Some((id, mode)) => {
                     e.select(Some(id), ctrl);
+                    // Klick ins Band eines Abschnitts (nicht auf ein Element): der ganze Abschnitt ist gewählt
+                    if !ctrl && e.st.borrow().board_item.is_some() { e.select_board_item(None); }
                     let origs: Vec<Clip> = { let st = e.st.borrow(); st.project.clips.iter().filter(|c| st.sel.contains(&c.id)).cloned().collect() };
                     if origs.iter().any(|c| c.id == id) {
                         e.st.borrow_mut().tl_drag = Some(mk(mode, id, origs));
@@ -889,6 +1117,25 @@ pub fn setup(ed: &Rc<Editor>) {
                 e.timeline.queue_draw();
                 return;
             }
+            if let Some(iid) = d.item.clone() {
+                if d.moved {
+                    e.changed();
+                } else {
+                    // Klick auf ein Element: an seinen Anfang springen, wenn es gerade nicht zu sehen ist
+                    let span = {
+                        let st = e.st.borrow();
+                        st.project.clip(d.clip).and_then(|c| c.board.iter().find(|i| i.id == iid).map(|it| (c.start + crate::annot::board_item_time(c, it), c.start + crate::annot::board_item_end(c, it), st.playhead, st.project.fps)))
+                    };
+                    if let Some((a, b, ph, fps)) = span {
+                        if ph < a - 1e-6 || ph >= b - 1e-6 {
+                            if e.engine.borrow().is_playing() { e.pause(); }
+                            e.seek(a + 1.0 / fps.max(1) as f64);
+                        }
+                    }
+                    e.timeline.queue_draw();
+                }
+                return;
+            }
             if d.mode.is_effect() {
                 if d.moved {
                     if matches!(d.mode, TMode::AnimMove(_)) {
@@ -920,6 +1167,25 @@ pub fn setup(ed: &Rc<Editor>) {
         });
     }
     ed.timeline.add_controller(drag);
+
+    // Doppelklick auf ein Whiteboard-Element: Werkzeuge der Aufnahme über der Vorschau öffnen, Element gewählt
+    let dclick = gtk::GestureClick::new();
+    dclick.set_button(1);
+    {
+        let weak = Rc::downgrade(ed);
+        dclick.connect_released(move |_, n, x, y| {
+            if n != 2 { return; }
+            let Some(e) = weak.upgrade() else { return };
+            if y < RULER_H || x < HEADER_W { return; }
+            let g = Geo::of(&e);
+            if let Some((cid, iid, _)) = item_at(&e, &g, x, y) {
+                let at = { let st = e.st.borrow(); st.project.clip(cid).and_then(|c| c.board.iter().find(|i| i.id == iid).map(|it| (c.start + crate::annot::board_item_time(c, it), c.start + crate::annot::board_item_end(c, it), st.playhead, st.project.fps))) };
+                if let Some((a, b, ph, fps)) = at { if ph < a - 1e-6 || ph >= b - 1e-6 { e.seek(a + 1.0 / fps.max(1) as f64); } }
+                super::wbedit::enter(&e, cid, Some(iid));
+            }
+        });
+    }
+    ed.timeline.add_controller(dclick);
 
     // Rechtsklick ins Zeitlineal: Marke bearbeiten oder setzen
     let rclick = gtk::GestureClick::new();
@@ -959,10 +1225,10 @@ pub fn setup(ed: &Rc<Editor>) {
                 e.timeline.queue_draw();
                 return;
             }
-            let hit = if y < RULER_H || x < HEADER_W { None } else { clip_at(&e, &g, x, y) };
+            let hit = if y < RULER_H || x < HEADER_W { None } else if let Some((_, _, m)) = item_at(&e, &g, x, y) { Some((0, m)) } else { clip_at(&e, &g, x, y) };
             let cursor = match hit {
-                Some((_, TMode::TrimL)) | Some((_, TMode::TrimR)) | Some((_, TMode::AnimEnd(_))) => "ew-resize",
-                Some((_, TMode::FadeIn)) | Some((_, TMode::FadeOut)) => "col-resize",
+                Some((_, TMode::TrimL | TMode::TrimR | TMode::AnimEnd(_) | TMode::ItemTrimL | TMode::ItemTrimR)) => "ew-resize",
+                Some((_, TMode::FadeIn | TMode::FadeOut | TMode::ItemFadeIn | TMode::ItemFadeOut)) => "col-resize",
                 Some(_) => "grab",
                 None => "default",
             };
@@ -984,8 +1250,30 @@ pub fn setup(ed: &Rc<Editor>) {
         ed.timeline.connect_query_tooltip(move |_, x, y, _, tip| {
             let Some(e) = weak.upgrade() else { return false };
             let (x, y) = (x as f64, y as f64);
-            if e.st.borrow().tl_drag.is_some() || e.st.borrow().tl_cut || x < HEADER_W { return false; }
+            if e.st.borrow().tl_drag.is_some() || e.st.borrow().tl_cut { return false; }
             let g = Geo::of(&e);
+            if x < HEADER_W {
+                // Dreieck im Kopf eines Whiteboard-Abschnitts
+                let Some(i) = g.track_at(y).filter(|i| *i < g.n) else { return false };
+                let st = e.st.borrow();
+                let Some(tr) = st.project.tracks.get(i) else { return false };
+                if !has_board(&st.project, tr) || x < HEADER_W - 34.0 || y > g.y(i) + 30.0 { return false; }
+                tip.set_text(Some(if tr.collapsed { "Elemente aufklappen: jedes Element in einer eigenen Zeile" } else { "Elemente zuklappen: der Abschnitt nimmt nur eine Zeile ein" }));
+                return true;
+            }
+            if y >= RULER_H {
+                if let Some((_, _, m)) = item_at(&e, &g, x, y) {
+                    let text = match m {
+                        TMode::ItemTrimL => "Beginn: ziehen ändert, wann das Element erscheint",
+                        TMode::ItemTrimR => "Ende: ziehen ändert, wann es verschwindet (ganz nach rechts: bis zum Ende des Abschnitts)",
+                        TMode::ItemFadeIn => "Einblenden: ziehen stellt die Dauer ein",
+                        TMode::ItemFadeOut => "Ausblenden: ziehen stellt die Dauer ein",
+                        _ => "Element: Klick wählt es, Ziehen verschiebt es in der Zeit, Doppelklick in der Vorschau bearbeitet es",
+                    };
+                    tip.set_text(Some(text));
+                    return true;
+                }
+            }
             if y < RULER_H {
                 let st = e.st.borrow();
                 let Some(i) = st.project.mark_near(g.t(x), 6.0 / g.pps) else { return false };

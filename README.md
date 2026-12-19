@@ -71,6 +71,7 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 
 - Ab 0.22.2 macht WS.Video das selbst: Ist „Whiteboard“ angehakt, nimmt es den Desktop des gewählten Monitors als Arbeitsbereich auf, ohne Auswahlfenster (Hyprland ab 0.57, xdg-desktop-portal-hyprland ab 1.5). Gefilmt wird der ganze Desktop mit Fenstern und Leiste, die Zeichenebene und die Werkzeugleiste lässt Hyprland dabei ganz weg. Wie das unter Windows gehen soll: [docs/zeichenebene-getrennt.md](docs/zeichenebene-getrennt.md).
 - Von Hand geht es auch: im Auswahlfenster des Systems den Reiter **„Workspaces“** wählen.
+- Ab 0.22.3: Die Werkzeugleiste und die Zeichenfläche bleiben auf dem Bildschirm immer sichtbar, nur im Video fehlen sie. Sie liegen auf dem gefilmten Monitor; welcher das ist, steht in der Aufnahmeleiste („Whiteboard-Leiste auf …“). WS.Video erkennt den Monitor am Namen, den das Auswahlfenster meldet, und holt die Leiste immer ganz in den Bildschirm, auch wenn ihre gemerkte Höhe von einem größeren Monitor stammt.
 - WS.Video erkennt diese Aufnahmeart (das Portal meldet eine „virtuelle“ Quelle in der Größe eines Monitors) und setzt nur zur Laufzeit eine Ebenenregel `no_screen_share` für die Ebene `ws-video-tafel-unsichtbar`; die Hyprland-Einstellungsdateien bleiben unberührt. Die Whiteboard-Spuren sind dann im Editor sichtbar und kommen erst beim Export ins Video.
 - Beim Reiter „Monitors“ bleibt es wie bisher: Die Zeichnungen sind im Video, die Whiteboard-Spur ist ausgeblendet („schon im Video“).
 

@@ -28,6 +28,15 @@ pub const NAMESPACE: &str = "ws-video-tafel";
 /// (bei einer Monitor-Aufnahme würde es sie schwarz übermalen, deshalb gilt die Regel nur für diesen Namen).
 pub const NAMESPACE_HIDDEN: &str = "ws-video-tafel-unsichtbar";
 
+/// Höhe eines Monitors in logischen Punkten (nach Skalierung), gesucht über den Anschlussnamen
+fn monitor_height(name: &str) -> Option<i32> {
+    let d = gdk::Display::default()?;
+    let list = d.monitors();
+    let mons: Vec<gdk::Monitor> = (0..list.n_items()).filter_map(|i| list.item(i).and_then(|o| o.downcast::<gdk::Monitor>().ok())).collect();
+    let m = if name.is_empty() && mons.len() == 1 { mons.first() } else { mons.iter().find(|m| m.connector().map(|c| c == name).unwrap_or(false)) }?;
+    Some(m.geometry().height())
+}
+
 /// Unter Hyprland: Regel `no_screen_share` für `NAMESPACE_HIDDEN` setzen (nur zur Laufzeit, die Einstellungsdateien
 /// bleiben unberührt). Liefert, ob Hyprland sie angenommen hat.
 pub fn hide_from_workspace_capture() -> bool {
@@ -742,6 +751,15 @@ impl Board {
         if !ls::available() { return; }
         let Some(win) = self.bar.downcast_ref::<gtk::Window>() else { return };
         let w = wptr(win);
+        // Die gemerkte Höhe stammt evtl. von einem größeren Monitor: Leiste immer ganz in den Bildschirm holen
+        // (ein 4K-Monitor mit Skalierung 2 ist nur 1080 Punkte hoch, die Leiste etwa 670)
+        let screen_h = { let h = self.canvas.height(); if h > 100 { h } else { monitor_height(&self.opts.borrow().monitor).unwrap_or(0) } };
+        if screen_h > 0 {
+            let (_, bar_h, _, _) = self.bar.measure(gtk::Orientation::Vertical, -1);
+            let max_top = (screen_h - bar_h.max(self.bar.height()) - 10).max(0);
+            let mut o = self.opts.borrow_mut();
+            o.top = o.top.clamp(0, max_top);
+        }
         let o = self.opts.borrow();
         ls::anchor(w, ls::EDGE_LEFT, !o.right);
         ls::anchor(w, ls::EDGE_RIGHT, o.right);
@@ -1637,7 +1655,7 @@ pub fn run(args: &[String]) -> i32 {
     {
         let bd = Rc::downgrade(&board);
         let draw = opts.draw;
-        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || { if let Some(b) = bd.upgrade() { b.set_drawing(draw); } });
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || { if let Some(b) = bd.upgrade() { b.set_drawing(draw); b.place_bar(); } });
     }
     emit(&json!({"op": "bereit"}));
     // Kennzeichen für den Editor: die Zeichnungen sind im Bildschirmvideo zu sehen

@@ -27,6 +27,8 @@ pub struct ScreenSource {
     pub virtual_source: bool,
     /// von WS.Video selbst angeforderter Arbeitsbereich (Name), sonst leer
     pub workspace: String,
+    /// Monitor laut Portal (xdg-desktop-portal-hyprland meldet bei Monitoren den Namen als „mapping_id“)
+    pub output: Option<String>,
 }
 
 /// Name, Pfade und Schnittstellen von xdg-desktop-portal-hyprland
@@ -90,6 +92,7 @@ impl ScreenSource {
             window: stream.source_type() == Some(SourceType::WINDOW),
             virtual_source: stream.source_type() == Some(SourceType::VIRTUAL),
             workspace: String::new(),
+            output: stream.mapping_id().filter(|m| !m.is_empty() && stream.source_type() == Some(SourceType::MONITOR)).map(|m| m.to_string()),
             backend: Backend::Portal { proxy, session },
         })
     }
@@ -159,6 +162,7 @@ impl ScreenSource {
             window: false,
             virtual_source: true,
             workspace: workspace.to_string(),
+            output: None,
             backend: Backend::Direct { conn, session },
         })
     }
@@ -189,9 +193,10 @@ impl ScreenSource {
     pub fn is_direct(&self) -> bool { matches!(self.backend, Backend::Direct { .. }) }
 
     pub fn describe(&self) -> String {
-        match self.size {
+        let size = match self.size {
             Some((w, h)) => format!("{w} × {h}"),
             None => "Quelle gewählt".to_string(),
-        }
+        };
+        match &self.output { Some(m) => format!("{size} ({m})"), None => size }
     }
 }

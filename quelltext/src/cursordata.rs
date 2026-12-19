@@ -29,6 +29,9 @@ pub struct CursorData {
     pub samples: Vec<[f64; 3]>,
     /// [Zeit, Taste, x, y]
     pub clicks: Vec<[f64; 4]>,
+    /// Fenster mit dem Fokus beim Klick: (Zeit, Titel)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<(f64, String)>,
 }
 
 impl CursorData {

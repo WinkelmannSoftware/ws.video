@@ -292,7 +292,7 @@ impl Denoise {
             let i = (at.round() as usize).min(profile.len() - 1);
             if at > (profile.len() - 1) as f64 + 0.5 { 0.0 } else { profile[i] * over * (rate / RATE) as f32 }
         }).collect();
-        Denoise { fft: Fft::new(N), win: window(), noise, gmin: lin(-(8.0 + 22.0 * strength)), re: vec![0.0; N], im: vec![0.0; N], ch: (0..channels).map(|_| Den::new()).collect() }
+        Denoise { fft: Fft::new(N), win: window(), noise, gmin: lin(-(8.0 + 30.0 * strength)), re: vec![0.0; N], im: vec![0.0; N], ch: (0..channels).map(|_| Den::new()).collect() }
     }
     #[inline]
     fn run(&mut self, c: usize, x: f32) -> f32 {
@@ -334,6 +334,40 @@ impl Denoise {
 
 fn coef(rate: f64, seconds: f64) -> f32 { (1.0 - (-1.0 / (rate * seconds)).exp()) as f32 }
 
+/// Pausen absenken: Effektivwert-Hüllkurve, kurzes Halten nach dem letzten Laut, dann gleichmäßig
+/// (in dB) absenken. Ein Absenken im linearen Maß bliebe in der ersten halben Sekunde der Pause fast
+/// wirkungslos, genau dort hört man das Rauschen am deutlichsten.
+struct Gate {
+    thr_db: f32,
+    low_db: f32,
+    pw: f32,
+    g_db: f32,
+    hold: usize,
+    hold_n: usize,
+    a_att: f32,
+    a_rel: f32,
+    a_open: f32,
+    a_close: f32,
+}
+
+impl Gate {
+    fn new(rate: f64, thr_db: f32, low_db: f32) -> Gate {
+        Gate { thr_db, low_db, pw: 0.0, g_db: 0.0, hold: 0, hold_n: (rate * 0.12) as usize,
+            a_att: coef(rate, 0.002), a_rel: coef(rate, 0.02), a_open: coef(rate, 0.003), a_close: coef(rate, 0.06) }
+    }
+    #[inline]
+    fn run(&mut self, frame: &mut [f32]) {
+        let p = frame.iter().map(|v| v * v).sum::<f32>() / frame.len().max(1) as f32;
+        self.pw += (p - self.pw) * if p > self.pw { self.a_att } else { self.a_rel };
+        let lvl = 10.0 * self.pw.max(1e-14).log10();
+        let want = if lvl >= self.thr_db { self.hold = self.hold_n; 0.0 }
+            else if self.hold > 0 { self.hold -= 1; 0.0 }
+            else { ((lvl - self.thr_db) * 2.0).max(self.low_db) };
+        self.g_db += (want - self.g_db) * if want > self.g_db { self.a_open } else { self.a_close };
+        if self.g_db < -0.01 { let g = lin(self.g_db); for v in frame.iter_mut() { *v *= g; } }
+    }
+}
+
 /// Begrenzer mit kurzer Vorschau: senkt Spitzen ab, bevor sie ankommen, statt sie abzuschneiden.
 struct Limiter { la: usize, delay: Vec<f32>, gains: Vec<f32>, pos: usize, g: f32, ceil: f32, att: f32, rel: f32, ch: usize }
 
@@ -364,9 +398,11 @@ pub struct Chain {
     hp: Vec<[Biquad; 2]>,
     den: Option<Denoise>,
     eq: Vec<Vec<Biquad>>,
-    gate: Option<(f32, f32, f32, f32)>, // Schwelle, tiefste Absenkung, Hüllkurve, Verstärkung
-    comp: Option<(f32, f32, f32)>,     // Schwelle dB, Verhältnis, Ausgleich
+    gate: Option<Gate>,
+    comp: Option<(f32, f32, f32, f32)>, // Schwelle dB, Verhältnis, Ausgleich dB, ab hier Ausgleich (dB)
     env: f32,
+    /// aktueller Ausgleich in dB
+    lift: f32,
     gain: f32,
     lim: Option<Limiter>,
     a_fast: f32, a_slow: f32, a_open: f32, a_close: f32,
@@ -388,16 +424,24 @@ impl Chain {
         if p.treble.abs() > 0.05 { bands.push(Biquad::shelf(r, 5000.0, p.treble as f64, true)); }
         let eq = if bands.is_empty() { Vec::new() } else { (0..ch).map(|_| bands.clone()).collect() };
         let gain = lin(p.gain);
-        // Pausen: alles unterhalb „Grundrauschen plus etwas Luft“ wird abgesenkt
-        let gate = if p.gate > 0.001 {
-            let thr = lin((p.floor + 9.0).clamp(-70.0, -30.0));
-            Some((thr, lin(-(6.0 + 20.0 * p.gate)), 0.0, 1.0))
+        // Pausen: alles unterhalb „Grundrauschen plus etwas Luft“ wird abgesenkt.
+        // „Rauschen entfernen“ senkt die Pausen von selbst mit ab: was dort übrig bleibt, ist nur Restrauschen.
+        // Nach dem Entrauschen liegt der Rest weit unter dem gemessenen Grundrauschen, die Schwelle darf dann
+        // tiefer liegen und schont leise Silben.
+        let auto = if den.is_some() { 0.85 * p.denoise } else { 0.0 };
+        let amount = p.gate.max(auto);
+        let gate = if amount > 0.001 {
+            let air = if den.is_some() { 1.0 } else { 6.0 };
+            Some(Gate::new(r, (p.floor + air).clamp(-72.0, -30.0), -(6.0 + 24.0 * amount)))
         } else { None };
+        // Angleichen: laute Stellen leiser, dann alles etwas lauter. Die Anhebung gilt nur für Sprache,
+        // nicht für Pausen, sonst käme das Restrauschen zwischen den Sätzen wieder hoch.
         let comp = if p.compress > 0.001 {
             let level = (p.loud + p.gain).clamp(-50.0, -6.0);
-            Some((level + 2.0, 1.5 + 2.5 * p.compress, lin(4.0 * p.compress)))
+            let quiet = (p.floor + p.gain + 6.0).min(level - 6.0);
+            Some((level + 2.0, 1.5 + 2.5 * p.compress, 4.0 * p.compress, quiet))
         } else { None };
-        Chain { ch, hp, den, eq, gate, comp, env: 0.0, gain, lim: if p.limit { Some(Limiter::new(r, ch)) } else { None },
+        Chain { ch, hp, den, eq, gate, comp, env: 0.0, lift: 0.0, gain, lim: if p.limit { Some(Limiter::new(r, ch)) } else { None },
             a_fast: coef(r, 0.003), a_slow: coef(r, 0.12), a_open: coef(r, 0.004), a_close: coef(r, 0.18) }
     }
 
@@ -413,22 +457,20 @@ impl Chain {
                 if let Some(e) = self.eq.get_mut(c) { for b in e.iter_mut() { x = b.run(x); } }
                 frame[c] = x;
             }
-            if let Some((thr, low, env, g)) = self.gate.as_mut() {
-                let peak = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
-                *env += (peak - *env) * if peak > *env { self.a_fast } else { self.a_slow };
-                let want = if *env >= *thr { 1.0 } else { (*env / *thr).max(*low) };
-                *g += (want - *g) * if want > *g { self.a_open } else { self.a_close };
-                for v in frame.iter_mut() { *v *= *g; }
-            }
+            if let Some(gt) = self.gate.as_mut() { gt.run(frame); }
             if self.gain != 1.0 { for v in frame.iter_mut() { *v *= self.gain; } }
-            if let Some((thr, ratio, makeup)) = self.comp {
+            if let Some((thr, ratio, makeup, quiet)) = self.comp {
                 let peak = frame.iter().fold(0f32, |m, v| m.max(v.abs()));
                 self.env += (peak - self.env) * if peak > self.env { self.a_fast } else { self.a_slow };
                 let level = 20.0 * self.env.max(1e-9).log10();
                 let over = level - thr;
                 // weiches Knie, 6 dB breit
                 let cut = if over <= -3.0 { 0.0 } else if over >= 3.0 { over * (1.0 - 1.0 / ratio) } else { (over + 3.0) * (over + 3.0) / 12.0 * (1.0 - 1.0 / ratio) };
-                let g = lin(-cut) * makeup;
+                // Anhebung erst ab „leise Sprache“, in Pausen keine
+                let lift = makeup * ((level - quiet) / 10.0).clamp(0.0, 1.0);
+                // sanft nachführen, damit es beim Übergang nicht pumpt
+                self.lift += (lift - self.lift) * if lift > self.lift { self.a_open } else { self.a_close };
+                let g = lin(self.lift - cut);
                 for v in frame.iter_mut() { *v *= g; }
             }
             if let Some(l) = self.lim.as_mut() { l.run(frame); }
@@ -503,6 +545,56 @@ mod tests {
         assert!(lvl.abs() < 1.0, "Pegel des Nutzsignals um {lvl} dB verändert");
         let err: Vec<f32> = out[seg.clone()].iter().zip(&clean[seg.clone()]).map(|(a, b)| a - b).collect();
         assert!(rms(&err) < rms(&clean[seg]) - 20.0, "Nutzsignal verfälscht oder verschoben");
+    }
+
+    /// Andres Fall: Rauschen und Angleichen voll aufgedreht, Lautstärke angehoben. In den Pausen muss
+    /// das Rauschen deutlich leiser werden, Angleichen darf es dort nicht wieder anheben.
+    #[test]
+    fn pauses_stay_quiet_with_compress() {
+        let (clean, mix) = signal(12, 0.01);
+        let mut a = Analyzer::new();
+        a.push(&mix);
+        let prof = a.finish().unwrap();
+        set_profile("pause", &prof);
+        let pause = 4 * 48000 + 9600..5 * 48000 - 2400;
+        let speech = 5 * 48000 + 4800..6 * 48000 - 4800;
+        let run = |p: &Params| {
+            let mut c = Chain::new(p, 48000, 1);
+            let la = c.latency();
+            let mut out = mix.clone();
+            out.extend(std::iter::repeat(0.0).take(la));
+            c.process(&mut out);
+            out[la..].to_vec()
+        };
+        let base = Params { denoise: 1.0, compress: 1.0, gain: 10.0, floor: prof.floor, loud: prof.loud, limit: true, profile: "pause".into(), ..Default::default() };
+        let out = run(&base);
+        let snr_in = rms(&clean[speech.clone()]) - rms(&mix[pause.clone()]);
+        let snr_out = rms(&out[speech.clone()]) - rms(&out[pause.clone()]);
+        // ruhiger Teil der Pause, nach dem Ausklingen des letzten Lauts
+        let steady = 4 * 48000 + 24000..5 * 48000 - 2400;
+        let still = rms(&out[speech.clone()]) - rms(&out[steady.clone()]);
+        assert!(snr_out - snr_in > 35.0, "Abstand Sprache zu Pause nur um {} dB verbessert", snr_out - snr_in);
+        assert!(still - snr_in > 55.0, "ruhige Pause nur um {} dB leiser", still - snr_in);
+        // Einsatz der Sprache nach der Pause wird nicht abgeschnitten
+        let onset = 5 * 48000..5 * 48000 + 1440;
+        let o = rms(&out[onset.clone()]) - rms(&out[speech.clone()]);
+        let c = rms(&clean[onset]) - rms(&clean[speech.clone()]);
+        assert!((o - c).abs() < 3.0, "Spracheinsatz um {} dB verändert", o - c);
+        // Sprache bleibt hörbar laut (Anhebung wirkt dort)
+        assert!(rms(&out[speech.clone()]) > rms(&clean[speech.clone()]) + 6.0);
+        // ohne die automatische Pausen-Absenkung (nur zum Vergleich): deutlich schlechter
+        let mut q = base.clone();
+        q.gate = 0.0;
+        let mut c = Chain::new(&q, 48000, 1);
+        c.gate = None;
+        let la = c.latency();
+        let mut o2 = mix.clone();
+        o2.extend(std::iter::repeat(0.0).take(la));
+        c.process(&mut o2);
+        let o2 = &o2[la..];
+        let d = rms(&o2[steady.clone()]) - rms(&out[steady.clone()]);
+        assert!(d > 18.0, "Pausen-Absenkung bringt nur {d} dB");
+        eprintln!("Abstand Sprache/Pause: vorher {snr_in:.1} dB, nachher {snr_out:.1} dB, ruhige Pause {still:.1} dB; Pause {:.1} dB (ohne Absenkung {:.1} dB)", rms(&out[steady.clone()]), rms(&o2[steady]));
     }
 
     #[test]

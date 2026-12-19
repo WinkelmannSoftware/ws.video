@@ -16,11 +16,16 @@ pub enum Kind {
     Shape,
     Arrow,
     Blur,
+    /// Freihand-Strich (Punkte relativ zum Rechteck des Clips)
+    Stroke,
+    /// Whiteboard-Abschnitt: alle Elemente eines Abschnitts in einem Clip. Jedes Element erscheint
+    /// zu seiner Zeit und bleibt bis zum Ende des Clips (`Clip::board`).
+    Board,
 }
 
 impl Kind {
     pub fn is_media(self) -> bool { matches!(self, Kind::Video | Kind::Audio | Kind::Image) }
-    pub fn is_annotation(self) -> bool { matches!(self, Kind::Text | Kind::Shape | Kind::Arrow) }
+    pub fn is_annotation(self) -> bool { matches!(self, Kind::Text | Kind::Shape | Kind::Arrow | Kind::Stroke) }
     pub fn is_visual(self) -> bool { self != Kind::Audio }
     pub fn label(self) -> &'static str {
         match self {
@@ -31,6 +36,8 @@ impl Kind {
             Kind::Shape => "Form",
             Kind::Arrow => "Pfeil",
             Kind::Blur => "Weichzeichner",
+            Kind::Stroke => "Freihand",
+            Kind::Board => "Whiteboard",
         }
     }
 }
@@ -174,7 +181,7 @@ impl Default for CursorFx {
             highlight: false,
             highlight_color: "#ffd23d".into(),
             clicks: true,
-            click_color: "#ff8a3d".into(),
+            click_color: "#f2ff00".into(),
         }
     }
 }
@@ -298,7 +305,60 @@ pub struct Clip {
     pub flip_h: bool,
     #[serde(default)]
     pub flip_v: bool,
+    /// Freihand: Punkte, jeweils 0..1 relativ zum Rechteck
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
+    /// Whiteboard: ID des Objekts im wsrec-Paket (leer = kein Whiteboard-Objekt aus einem Paket)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wb_id: String,
+    /// Whiteboard: Schritt-Marke (Text im Kreis)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wb_marker: bool,
+    /// SOP-Symbol (ID wie `ws-warning`): Bild-Clip, der ein Symbol des Whiteboards darstellt
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wb_icon: String,
+    /// Text als Projektkarte (Baustein): `text` im Kartenformat, siehe `annot::card_parse`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wb_card: bool,
+    /// Whiteboard: wer die Markierung gesetzt hat (bei gemeinsamer Bearbeitung in WS Remote)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wb_author: String,
+    /// Pfeil: Bogen (-1..1, Anteil der Länge, 0 = gerade)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub curve: f64,
+    /// Form, Pfeil: wie von Hand gezeichnet
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hand: bool,
+    /// Whiteboard-Abschnitt: die Elemente (nur bei `Kind::Board`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board: Vec<BoardItem>,
 }
+
+/// Ein Element eines Whiteboard-Abschnitts (Pfeil, Rahmen, Text, Projektkarte, Symbol …)
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct BoardItem {
+    /// Kennung aus der Aufnahme (z. B. `w3`)
+    pub id: String,
+    /// Sekunden ab Beginn des Clips, ab denen das Element zu sehen ist
+    pub t: f64,
+    /// Zustand wie in `whiteboard.v1.jsonl` (Koordinaten 0..1 der Tafel, also des Clip-Rechtecks)
+    pub state: serde_json::Value,
+    /// ausgeblendet (bleibt in der Liste, kommt aber nicht ins Video)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// Sekunden ab Beginn des Clips (wie `t`), ab denen das Element wieder verschwindet: bei der Aufnahme
+    /// gelöscht oder ausgeblendet, der Zeiger nach dem Loslassen. None = bis zum Ende des Abschnitts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<f64>,
+    /// Sekunden zum Einblenden bzw. Ausblenden (0 = sofort da bzw. weg)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_in: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub fade_out: f64,
+}
+
+fn is_zero(v: &f64) -> bool { *v == 0.0 }
 
 impl Default for Clip {
     fn default() -> Self {
@@ -365,6 +425,15 @@ impl Default for Clip {
             flip_h: false,
             flip_v: false,
             cursor: None,
+            points: Vec::new(),
+            wb_id: String::new(),
+            wb_marker: false,
+            wb_icon: String::new(),
+            wb_card: false,
+            wb_author: String::new(),
+            curve: 0.0,
+            hand: false,
+            board: Vec::new(),
         }
     }
 }
@@ -489,6 +558,9 @@ pub struct Track {
     pub muted: bool,
     pub hidden: bool,
     pub locked: bool,
+    /// Whiteboard-Abschnitt: Elemente in der Zeitleiste zusammengeklappt (eine Zeile statt einer je Element)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -521,6 +593,22 @@ pub struct Project {
     /// Gemessene Tonwerte je Quelldatei (Rauschprofil, Lautstärke)
     pub audio_profiles: std::collections::BTreeMap<String, crate::audiofx::Profile>,
     pub next_id: u64,
+    /// Projekt aus einem wsrec-Paket (WS Remote): Verbindung zum Paket für neue Whiteboard-Versionen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsrec: Option<crate::wsrec::Link>,
+    /// Marken auf der Zeitleiste (Kapitel, Hinweise für den Schnitt)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// Marke auf der Zeitleiste. `cut` = Hinweis für den Schnitt (erscheint nicht als Kapitel).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Mark {
+    pub t: f64,
+    pub label: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 impl Default for Project {
@@ -536,6 +624,8 @@ impl Default for Project {
             media: Vec::new(),
             audio_profiles: Default::default(),
             next_id: 1,
+            wsrec: None,
+            marks: Vec::new(),
         };
         p.add_track("Spur 1");
         p.add_track("Spur 2");
@@ -559,6 +649,12 @@ impl Project {
     pub fn clip(&self, id: u64) -> Option<&Clip> { self.clips.iter().find(|c| c.id == id) }
     pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> { self.clips.iter_mut().find(|c| c.id == id) }
     pub fn duration(&self) -> f64 { self.clips.iter().map(|c| c.end()).fold(0.0, f64::max) }
+    pub fn sort_marks(&mut self) { self.marks.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap()); }
+    /// Marke in der Nähe von `t` (innerhalb `tol` Sekunden)
+    pub fn mark_near(&self, t: f64, tol: f64) -> Option<usize> {
+        self.marks.iter().enumerate().filter(|(_, m)| (m.t - t).abs() <= tol)
+            .min_by(|a, b| (a.1.t - t).abs().partial_cmp(&(b.1.t - t).abs()).unwrap()).map(|(i, _)| i)
+    }
     pub fn clips_on(&self, track: u64) -> Vec<&Clip> {
         let mut v: Vec<&Clip> = self.clips.iter().filter(|c| c.track == track).collect();
         v.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
@@ -619,6 +715,10 @@ impl Project {
             g(&mut m.cursor);
         }
         self.audio_profiles = std::mem::take(&mut self.audio_profiles).into_iter().map(|(k, v)| (f(&k), v)).collect();
+        if let Some(l) = self.wsrec.as_mut() {
+            g(&mut l.package);
+            g(&mut l.screen);
+        }
     }
 
     /// Projekt speichern. Ein Projekt ist ein Ordner: Was darin liegt, steht in der Datei mit einem Pfad relativ
@@ -627,9 +727,16 @@ impl Project {
         let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
         if !dir.as_os_str().is_empty() { std::fs::create_dir_all(&dir)?; }
         let mut out = self.clone();
+        // Projekt aus einem wsrec-Paket: Die Projektdatei liegt in einem Unterordner des Pakets, die Aufnahme
+        // eine Ebene höher. Auch diese Pfade bleiben relativ („../“), damit das Paket als Ganzes umziehen kann.
+        let up = if self.wsrec.is_some() { dir.parent().map(|d| d.to_path_buf()) } else { None };
         out.map_paths(&|p| match Path::new(p).strip_prefix(&dir) {
             Ok(rel) if !dir.as_os_str().is_empty() => rel.to_string_lossy().to_string(),
-            _ => p.to_string(),
+            _ => match up.as_ref().and_then(|u| Path::new(p).strip_prefix(u).ok()) {
+                Some(rel) if rel.as_os_str().is_empty() => "..".to_string(),
+                Some(rel) => format!("../{}", rel.to_string_lossy()),
+                None => p.to_string(),
+            },
         });
         let s = serde_json::to_string_pretty(&out)?;
         let tmp = path.with_extension("wsvideo.tmp");
@@ -648,7 +755,11 @@ impl Project {
         let dir = std::fs::canonicalize(path).ok().and_then(|f| f.parent().map(|d| d.to_path_buf())).or_else(|| path.parent().map(|d| d.to_path_buf())).unwrap_or_default();
         p.map_paths(&|f| {
             let fp = Path::new(f);
-            if fp.is_relative() { return dir.join(fp).to_string_lossy().to_string(); }
+            if fp.is_relative() {
+                if f == ".." { return dir.parent().unwrap_or(&dir).to_string_lossy().to_string(); }
+                if let (Some(rest), Some(up)) = (f.strip_prefix("../"), dir.parent()) { return up.join(rest).to_string_lossy().to_string(); }
+                return dir.join(fp).to_string_lossy().to_string();
+            }
             if fp.exists() { return f.to_string(); }
             if let Some(name) = fp.file_name() {
                 for cand in [dir.join(name), dir.join(MEDIA_DIR).join(name)] {
@@ -657,6 +768,8 @@ impl Project {
             }
             f.to_string()
         });
+        // Projekte aus 0.19.0 bis 0.21.0: Whiteboard-Abschnitte teilten sich eine Spur
+        crate::ops::split_board_tracks(&mut p);
         Ok(p)
     }
 }

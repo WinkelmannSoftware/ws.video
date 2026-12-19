@@ -1,4 +1,5 @@
 mod annot;
+mod anleitung;
 mod audiofx;
 mod bericht;
 mod crashlog;
@@ -12,7 +13,10 @@ mod ops;
 mod recorder;
 mod selbst;
 mod settings;
+mod sop;
 mod ui;
+mod whiteboard;
+mod wsrec;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -24,22 +28,72 @@ pub const APP_ID: &str = "app.wsvideo.WSVideo";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "--whiteboard-ebene").unwrap_or(false) {
+        // Zeichenebene während der Aufnahme (eigener Prozess, siehe whiteboard.rs)
+        std::process::exit(whiteboard::run(&args[2..]));
+    }
     engine::init()?;
     if args.len() >= 4 && args[1] == "--render" {
+        fonts::add_handwriting();
         // ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]
-        let p = model::Project::load(std::path::Path::new(&args[2]))?;
+        // auch ein wsrec-Paket (Aufnahme aus WS Remote) lässt sich direkt ausgeben
+        let p = match wsrec::package_dir(std::path::Path::new(&args[2])) {
+            Some(d) => { annot::set_card_base(&d.join(wsrec::PROJECT_DIR)); wsrec::open_package(&d)?.0 }
+            None => {
+                if let Some(d) = std::fs::canonicalize(&args[2]).ok().and_then(|f| f.parent().map(|d| d.to_path_buf())) { annot::set_card_base(&d); }
+                model::Project::load(std::path::Path::new(&args[2]))?
+            }
+        };
+        // Karten mit Bildern: Höhe erst jetzt bestimmbar (Pfade relativ zum Projekt)
+        let mut p = p;
+        for c in p.clips.iter_mut() { annot::fit_text_height(c); }
+        ops::sync_connections(&mut p);
         let height = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(p.height);
         let codec = match args.get(5).map(|s| s.as_str()) { Some("hevc") => engine::Codec::Hevc, Some("av1") => engine::Codec::Av1, _ => engine::Codec::H264 };
         let hardware = args.get(6).map(|s| s != "soft").unwrap_or(true);
-        let job = engine::ExportJob::start(&p, &engine::ExportOpts { path: args[3].clone(), height, codec, hardware, quality: 1 })?;
+        // GStreamer braucht einen vollständigen Pfad
+        let out = std::path::Path::new(&args[3]);
+        let out = if out.is_absolute() { out.to_path_buf() } else { std::env::current_dir()?.join(out) };
+        let out_s = out.to_string_lossy().to_string();
+        let job = engine::ExportJob::start(&p, &engine::ExportOpts { path: out_s.clone(), height, codec, hardware, quality: 1 })?;
         println!("Encoder: {} (GPU: {})", job.encoder, job.on_gpu);
         let t0 = std::time::Instant::now();
         loop {
             match job.poll() {
-                Some(Ok(())) => { println!("fertig in {:.1} s", t0.elapsed().as_secs_f64()); break; }
+                Some(Ok(())) => {
+                    println!("fertig in {:.1} s", t0.elapsed().as_secs_f64());
+                    if let Ok(Some(f)) = ops::write_chapters(&p, &out) { println!("Kapitel: {}", f.display()); }
+                    let stem = out.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                    if let Ok(Some(f)) = ops::write_board(&p, &out, &stem) { println!("Projektkarten: {}", f.display()); }
+                    break;
+                }
                 Some(Err(e)) => { anyhow::bail!("Export fehlgeschlagen: {e}"); }
                 None => std::thread::sleep(std::time::Duration::from_millis(100)),
             }
+        }
+        return Ok(());
+    }
+    if args.len() >= 4 && args[1] == "--ton-export" {
+        // ws-video --ton-export projekt.wsvideo ziel.wav|ziel.flac [alles|spur:NAME|clip:ID] [original]
+        let path = std::path::Path::new(&args[2]);
+        let p = model::Project::load(path)?;
+        let what = match args.get(4).map(|s| s.as_str()).unwrap_or("alles") {
+            w if w.starts_with("spur:") => {
+                let n = &w[5..];
+                let t = p.tracks.iter().find(|t| t.name == n || t.id.to_string() == n).ok_or_else(|| anyhow::anyhow!("Spur {n} gibt es nicht. Spuren: {}", p.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", ")))?;
+                engine::AudioWhat::Track(t.id)
+            }
+            w if w.starts_with("clip:") => engine::AudioWhat::Clip(w[5..].parse()?),
+            _ => engine::AudioWhat::All,
+        };
+        let original = args.get(5).map(|s| s == "original").unwrap_or(false);
+        let out = std::path::Path::new(&args[3]);
+        let out = if out.is_absolute() { out.to_path_buf() } else { std::env::current_dir()?.join(out) };
+        let t0 = std::time::Instant::now();
+        let job = engine::AudioExportJob::start(&p, what, original, &out.to_string_lossy())?;
+        match job.wait() {
+            Ok(()) => println!("fertig in {:.1} s: {} ({:.1} s Ton, beginnt bei {:.2} s)", t0.elapsed().as_secs_f64(), out.display(), job.duration, job.offset),
+            Err(e) => anyhow::bail!("Ton-Export fehlgeschlagen: {e}"),
         }
         return Ok(());
     }
@@ -68,6 +122,34 @@ fn main() -> anyhow::Result<()> {
             };
         }
         p.save(path)?;
+        return Ok(());
+    }
+    if args.len() >= 3 && args[1] == "--test-monitor" {
+        // Monitor ohne Auswahlfenster beim Portal anfordern und wieder schließen
+        let name = args[2].clone();
+        let ctx = gtk::glib::MainContext::default();
+        let out = ctx.block_on(async move {
+            let src = recorder::portal::ScreenSource::open_monitor(&name, false).await?;
+            let fd = src.fd().await;
+            println!("Knoten {} Größe {:?} Monitor {:?} PipeWire {}", src.node, src.size, src.output, if fd.is_ok() { "ok".to_string() } else { format!("{:?}", fd.err()) });
+            src.close().await;
+            anyhow::Ok(())
+        });
+        if let Err(e) = out { println!("Fehler: {e}"); std::process::exit(1); }
+        return Ok(());
+    }
+    if args.len() >= 3 && args[1] == "--test-arbeitsbereich" {
+        // Arbeitsbereich ohne Auswahlfenster beim Portal anfordern (Desktop ohne Zeichnungen) und wieder schließen
+        let ws = args[2].clone();
+        let ctx = gtk::glib::MainContext::default();
+        let out = ctx.block_on(async move {
+            let src = recorder::portal::ScreenSource::open_workspace(&ws, false).await?;
+            let fd = src.fd().await;
+            println!("Knoten {} Größe {:?} Lage {:?} virtuell {} PipeWire {}", src.node, src.size, src.position, src.virtual_source, if fd.is_ok() { "ok".to_string() } else { format!("{:?}", fd.err()) });
+            src.close().await;
+            anyhow::Ok(())
+        });
+        if let Err(e) = out { println!("Fehler: {e}"); std::process::exit(1); }
         return Ok(());
     }
     if args.len() >= 3 && args[1] == "--test-load" {
@@ -261,7 +343,7 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--kuerzel-einrichten") { std::process::exit(kuerzel::setup()); }
     if args.iter().any(|a| a == "--kuerzel-entfernen") { std::process::exit(kuerzel::remove()); }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
+        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
         return Ok(());
     }
     gtk::init()?;
@@ -278,7 +360,7 @@ fn main() -> anyhow::Result<()> {
         let args: Vec<String> = cl.arguments().iter().skip(1).map(|a| a.to_string_lossy().to_string()).collect();
         let cwd = cl.cwd();
         let running = state.borrow().is_some();
-        let control = args.iter().any(|a| a == "--stop" || a == "--pause");
+        let control = args.iter().any(|a| a == "--stop" || a == "--pause" || a == "--whiteboard");
         if control && !running {
             // nichts läuft: ein Tastenkürzel soll das Programm nicht starten
             eprintln!("ws-video: Es läuft gerade keine Aufnahme.");
@@ -298,13 +380,14 @@ fn main() -> anyhow::Result<()> {
             match a.as_str() {
                 "--stop" => app.command("stop"),
                 "--pause" => app.command("pause"),
+                "--whiteboard" => app.command("whiteboard"),
                 "--start" => app.command("start"),
                 "--toggle" => app.command("toggle"),
                 "--record" => { app.command("record"); present = false; }
                 other if !other.starts_with("--") => {
                     let mut p = std::path::PathBuf::from(other);
                     if p.is_relative() { if let Some(c) = &cwd { p = c.join(p); } }
-                    if p.extension().map(|e| e == model::FILE_EXT).unwrap_or(false) || (p.is_dir() && ui::project_file_in(&p).is_some()) { app.open_project(&p); } else if p.exists() { media.push(p.to_string_lossy().to_string()); }
+                    if p.extension().map(|e| e == model::FILE_EXT).unwrap_or(false) || (p.is_dir() && ui::project_file_in(&p).is_some()) || wsrec::package_dir(&p).is_some() { app.open_project(&p); } else if p.exists() { media.push(p.to_string_lossy().to_string()); }
                 }
                 _ => {}
             }
@@ -344,6 +427,7 @@ fn main() -> anyhow::Result<()> {
         glib::ExitCode::SUCCESS
     });
     fonts::add_bundled();
+    fonts::add_handwriting();
     let code = gapp.run();
     // Ordentliches Ende vermerken. (Früher hing das an `is_registered`, das nach `run` aber schon wieder falsch
     // ist: Deshalb galt jedes normale Schließen beim nächsten Start als Absturz.)

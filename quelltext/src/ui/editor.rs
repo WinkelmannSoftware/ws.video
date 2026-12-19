@@ -12,7 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool { Select, Hand, Crop }
+pub enum Tool { Select, Hand, Crop, Lupe }
 
 pub struct State {
     pub project: Project,
@@ -38,15 +38,100 @@ pub struct State {
     pub cut_all: bool,
     pub cut_hover: Option<(f64, u64, bool)>,
     pub clipboard: Vec<Clip>,
+    /// kopiertes Whiteboard-Element und seine Dauer in Sekunden (unendlich = bis zum Ende des Abschnitts)
+    pub item_clipboard: Option<(BoardItem, f64)>,
     pub canvas_drag: Option<canvas::Drag>,
     pub tl_drag: Option<timeline::Drag>,
     pub guides: Vec<(bool, f64)>,
+    /// Whiteboard-Abschnitt: ausgewähltes Element (ID) im ausgewählten Clip und Verschiebung beim Ziehen
+    pub board_item: Option<String>,
+    pub item_delta: (f64, f64),
 }
 
 enum BgResult {
     Thumb(String, Option<engine::Frame>),
     Wave(String, Option<Vec<f32>>),
     Audio(String, Option<crate::audiofx::Profile>),
+}
+
+/// Mindesthöhe der Zeitleiste (Werkzeugzeile, Lineal, eine Spur)
+const BOTTOM_MIN: i32 = 150;
+
+/// Die drei Teiler des Editors: linke Leiste | Vorschau | rechte Leiste, darunter die Zeitleiste.
+/// Solange man keinen Teiler zieht, richten sich die Größen nach dem Fenster: Auf großen
+/// Bildschirmen werden die Leisten breiter und die Zeitleiste höher. Zieht man einen Teiler,
+/// merkt sich WS.Video die Größe für das nächste Mal (Einstellungen ed_left, ed_right, ed_bottom).
+fn setup_layout(app: &Rc<App>, vpaned: &gtk::Paned, outer: &gtk::Paned, inner: &gtk::Paned) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Part { Left, Right, Bottom }
+    // Größe des Teils, den der Teiler steuert (die anderen Teile nehmen den Rest)
+    fn part_size(p: &gtk::Paned, part: Part) -> i32 {
+        match part {
+            Part::Left => p.position(),
+            Part::Right => p.width() - p.position() - 1,
+            Part::Bottom => p.height() - p.position() - 1,
+        }
+    }
+    for (p, part) in [(outer, Part::Left), (inner, Part::Right), (vpaned, Part::Bottom)] {
+        // zuletzt selbst gesetzte Position: Weicht sie nach dem Loslassen der Maus ab, hat man gezogen
+        let applied = Rc::new(Cell::new(i32::MIN));
+        let apply = {
+            let (app, applied) = (Rc::downgrade(app), applied.clone());
+            move |p: &gtk::Paned| {
+                let Some(app) = app.upgrade() else { return };
+                let (w, h) = (p.width(), p.height());
+                if w <= 1 || h <= 1 { return; }
+                let win_w = p.root().map(|r| r.width()).filter(|&v| v > 0).unwrap_or(w) as f64;
+                let st = app.settings.borrow();
+                let pos = match part {
+                    Part::Left => {
+                        if st.ed_left > 0 { st.ed_left } else { ((win_w * 0.13) as i32).min(420) }
+                    }
+                    Part::Right => {
+                        let v = if st.ed_right > 0 { st.ed_right } else { (win_w * 0.14) as i32 };
+                        let max = if st.ed_right > 0 { w - 400 } else { 460 };
+                        w - 1 - v.clamp(props::PANEL_W, max.max(props::PANEL_W))
+                    }
+                    Part::Bottom => {
+                        let v = if st.ed_bottom > 0 { st.ed_bottom } else { (h as f64 * 0.34) as i32 };
+                        let max = if st.ed_bottom > 0 { h - 260 } else { 700 };
+                        h - 1 - v.clamp(BOTTOM_MIN, max.max(BOTTOM_MIN))
+                    }
+                };
+                // nie kleiner als der Inhalt einer Seite es erlaubt
+                let pos = pos.clamp(p.min_position(), p.max_position().max(p.min_position()));
+                applied.set(pos);
+                if pos != p.position() { p.set_position(pos); }
+            }
+        };
+        // nach jeder Größenänderung (Fenster, andere Teiler) neu einpassen
+        let ap = apply.clone();
+        p.connect_notify_local(Some("max-position"), move |p, _| {
+            let (p, ap) = (p.clone(), ap.clone());
+            glib::idle_add_local_once(move || ap(&p));
+        });
+        p.connect_map(move |p| { let (p, ap) = (p.clone(), apply.clone()); glib::idle_add_local_once(move || ap(&p)); });
+        // Teiler gezogen: Größe merken
+        let lc = gtk::EventControllerLegacy::new();
+        lc.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (app, pw) = (Rc::downgrade(app), p.downgrade());
+        lc.connect_event(move |_, ev| {
+            if ev.event_type() == gdk::EventType::ButtonRelease {
+                let (app, pw, applied) = (app.clone(), pw.clone(), applied.clone());
+                glib::idle_add_local_once(move || {
+                    let (Some(app), Some(p)) = (app.upgrade(), pw.upgrade()) else { return };
+                    if applied.get() == i32::MIN || (p.position() - applied.get()).abs() <= 1 { return; }
+                    applied.set(p.position());
+                    let v = part_size(&p, part);
+                    let mut st = app.settings.borrow_mut();
+                    match part { Part::Left => st.ed_left = v, Part::Right => st.ed_right = v, Part::Bottom => st.ed_bottom = v }
+                    st.save();
+                });
+            }
+            glib::Propagation::Proceed
+        });
+        p.add_controller(lc);
+    }
 }
 
 pub struct Editor {
@@ -81,10 +166,19 @@ pub struct Editor {
     last_autosave: Cell<std::time::Instant>,
     media_sig: RefCell<String>,
     updating_scroll: Cell<bool>,
+    /// Vorschau mit Platz für die Zeichenfläche des Whiteboards
+    pub canvas_overlay: gtk::Overlay,
+    /// laufende Bearbeitung eines Whiteboard-Abschnitts
+    pub wb: RefCell<Option<super::wbedit::Session>>,
+    /// Änderung kommt gerade von der Zeichenfläche (dann nicht neu laden)
+    pub wb_applying: Cell<bool>,
 }
 
 impl Editor {
     pub fn new(app: &Rc<App>, project: Project, path: PathBuf) -> anyhow::Result<Rc<Editor>> {
+        if let Some(d) = path.parent() { crate::annot::set_card_base(d); }
+        let mut project = project;
+        for c in project.clips.iter_mut() { crate::annot::fit_text_height(c); }
         let engine = Engine::new(&project)?;
         let root = vbox(0);
         root.add_css_class("ws-root");
@@ -111,6 +205,25 @@ impl Editor {
         zoom.set_tooltip_text(Some("Größe der Vorschau (Strg+Mausrad)"));
         let b_export = super::icon_button("export", "Exportieren", "Fertiges Video speichern");
         b_export.add_css_class("ws-primary");
+        // Pfeil daneben: Video oder nur den Ton exportieren
+        let export_pop = gtk::Popover::new();
+        let export_menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        for m in ["margin-top", "margin-bottom", "margin-start", "margin-end"] { export_menu.set_property(m, 6); }
+        let menu_btn = |text: &str, tip: &str| { let b = gtk::Button::with_label(text); b.add_css_class("flat"); b.set_tooltip_text(Some(tip)); if let Some(l) = b.child().and_downcast::<gtk::Label>() { l.set_xalign(0.0); } b };
+        let b_exp_video = menu_btn("Video exportieren …", "Fertiges Video speichern (MP4 oder MKV)");
+        let b_exp_audio = menu_btn("Ton exportieren …", "Nur den Ton speichern (WAV oder FLAC): gesamten Ton, eine Spur oder einen Clip, zum Beispiel für Audacity");
+        export_menu.append(&b_exp_video);
+        export_menu.append(&b_exp_audio);
+        export_pop.set_child(Some(&export_menu));
+        let b_export_more = gtk::MenuButton::new();
+        b_export_more.set_popover(Some(&export_pop));
+        b_export_more.add_css_class("ws-primary");
+        b_export_more.set_tooltip_text(Some("Video oder nur den Ton exportieren"));
+        let export_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        export_group.add_css_class("linked");
+        // nur bei Aufnahmen aus WS Remote (wsrec): Whiteboard als neue Version ins Paket schreiben
+        let b_wb = super::icon_button("save", "Whiteboard-Version", "Whiteboard als neue Version im Aufnahme-Paket speichern (unter edits/). Das Original bleibt unverändert.");
+        b_wb.set_visible(project.wsrec.is_some());
         bar.append(&b_home);
         bar.append(&b_rec);
         bar.append(&b_import);
@@ -128,7 +241,10 @@ impl Editor {
         let sp = hbox(0);
         sp.set_hexpand(true);
         bar.append(&sp);
-        bar.append(&b_export);
+        bar.append(&b_wb);
+        export_group.append(&b_export);
+        export_group.append(&b_export_more);
+        bar.append(&export_group);
         root.append(&bar);
 
         // ---- Hinweiszeile
@@ -192,7 +308,54 @@ impl Editor {
             ann_page.append(&b);
             ann_btns.push((b, kind, shape, icon));
         }
-        lstack.add_titled(&ann_page, Some("ann"), "Anmerkungen");
+        // Schulung: fertige Markierungen im Stil der Vorlagen (Handschrift, gebogene Pfeile, Lupe)
+        let pre_title = label("Schulung", "ws-h");
+        pre_title.set_halign(gtk::Align::Start);
+        pre_title.set_margin_top(10);
+        ann_page.append(&pre_title);
+        let mut pre_btns = Vec::new();
+        for (icon, name, preset) in [("card", "Projektkarte (Aufgaben, Notizen)", "card"), ("text", "Notizzettel (Handschrift)", "note"), ("arrow", "Pfeil, gebogen", "curved"), ("ellipse", "Kreis, handgezeichnet", "circle"), ("number", "Schrittnummer", "step"), ("text", "Hinweis-Banner", "tip"), ("zoom", "Lupe (Stelle vergrößern)", "lupe")] {
+            let b = gtk::Button::new();
+            let h = hbox(10);
+            h.append(&icons::widget(icon, 20));
+            h.append(&gtk::Label::new(Some(name)));
+            b.set_child(Some(&h));
+            ann_page.append(&b);
+            pre_btns.push((b, preset));
+        }
+        // SOP-Symbole (gleiche Symbole wie in WS Remote): Stempel für Schulungsvideos und das Whiteboard
+        let sym_title = label("SOP-Symbole", "ws-h");
+        sym_title.set_halign(gtk::Align::Start);
+        sym_title.set_margin_top(10);
+        ann_page.append(&sym_title);
+        let sym_grid = gtk::FlowBox::new();
+        sym_grid.set_selection_mode(gtk::SelectionMode::None);
+        sym_grid.set_max_children_per_line(6);
+        sym_grid.set_min_children_per_line(4);
+        sym_grid.set_column_spacing(4);
+        sym_grid.set_row_spacing(4);
+        let mut sym_btns: Vec<(gtk::Button, &'static str)> = Vec::new();
+        for (id, name, data) in crate::sop::SYMBOLS {
+            let b = gtk::Button::new();
+            b.add_css_class("ws-flat");
+            b.set_tooltip_text(Some(&format!("{name}: am Abspielkopf einfügen")));
+            if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(data)) {
+                let pic = gtk::Picture::for_paintable(&tex);
+                pic.set_size_request(32, 32);
+                pic.set_can_shrink(true);
+                b.set_child(Some(&pic));
+            } else {
+                b.set_label(name);
+            }
+            sym_grid.insert(&b, -1);
+            sym_btns.push((b, id));
+        }
+        ann_page.append(&sym_grid);
+        ann_page.set_margin_bottom(8);
+        // rollbar wie die anderen Seiten: Sonst bestimmt die lange Liste die Mindesthöhe des
+        // ganzen Fensters und schiebt die Zeitleiste unten aus dem Bildschirm.
+        let ann_sc = gtk::ScrolledWindow::builder().child(&ann_page).hscrollbar_policy(gtk::PolicyType::Never).build();
+        lstack.add_titled(&ann_sc, Some("ann"), "Anmerkungen");
 
         // Weitere Kategorien: Schaltflächen, die auf den ausgewählten Clip wirken
         let mut action_btns: Vec<(gtk::Button, &'static str)> = Vec::new();
@@ -390,7 +553,11 @@ impl Editor {
         canvas_area.set_vexpand(true);
         canvas_area.set_focusable(true);
         let center = vbox(0);
-        center.append(&canvas_area);
+        let canvas_overlay = gtk::Overlay::new();
+        canvas_overlay.set_hexpand(true);
+        canvas_overlay.set_vexpand(true);
+        canvas_overlay.set_child(Some(&canvas_area));
+        center.append(&canvas_overlay);
         // Abspielleiste
         let transport = hbox(6);
         transport.add_css_class("ws-bottombar");
@@ -446,21 +613,35 @@ impl Editor {
             });
             right.add_controller(sc);
         }
-        // feste Breite, die sich nicht mit der Vorschau um den freien Platz streitet
+        // Mindestbreite; breiter wird die Leiste über den Teiler (oder automatisch auf großen Bildschirmen).
+        // Beim Ändern der Fenstergröße behält sie ihre Breite, nur die Vorschau wächst mit.
         right.set_size_request(super::props::PANEL_W, -1);
         right.set_hexpand(false);
-        let left_wrap = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::External).vscrollbar_policy(gtk::PolicyType::Never).child(&left).build();
+        // Never: Die Leiste lässt sich nur so schmal ziehen, wie ihr Inhalt es erlaubt (nichts wird abgeschnitten).
+        let left_wrap = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vscrollbar_policy(gtk::PolicyType::Never).child(&left).build();
         left_wrap.add_css_class("ws-panel");
-        left_wrap.set_size_request(310, -1);
         left_wrap.set_hexpand(false);
 
+        // Vorschau | rechte Leiste
+        let inner = gtk::Paned::new(gtk::Orientation::Horizontal);
+        inner.set_start_child(Some(&center));
+        inner.set_end_child(Some(&right));
+        inner.set_resize_start_child(true);
+        inner.set_resize_end_child(false);
+        inner.set_shrink_start_child(false);
+        inner.set_shrink_end_child(false);
+        // linke Leiste | Rest
+        let outer = gtk::Paned::new(gtk::Orientation::Horizontal);
+        outer.set_start_child(Some(&left_wrap));
+        outer.set_end_child(Some(&inner));
+        outer.set_resize_start_child(false);
+        outer.set_resize_end_child(true);
+        outer.set_shrink_start_child(false);
+        outer.set_shrink_end_child(false);
+        outer.set_hexpand(true);
         let mid = hbox(0);
         mid.append(&rail);
-        mid.append(&left_wrap);
-        mid.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        mid.append(&center);
-        mid.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        mid.append(&right);
+        mid.append(&outer);
 
         // ---- Zeitleiste
         let tl_bar = hbox(6);
@@ -506,7 +687,7 @@ impl Editor {
         bottom.append(&tl_bar);
         bottom.append(&tl_area);
         bottom.append(&tl_scrollbar);
-        bottom.set_size_request(-1, 300);
+        bottom.set_size_request(-1, BOTTOM_MIN);
 
         let paned = gtk::Paned::new(gtk::Orientation::Vertical);
         paned.set_start_child(Some(&mid));
@@ -517,13 +698,26 @@ impl Editor {
         paned.set_shrink_end_child(false);
         paned.set_vexpand(true);
         root.append(&paned);
+        setup_layout(app, &paned, &outer, &inner);
+        if std::env::var_os("WS_DEBUG").is_some() {
+            // Mindestgrößen melden: Ist die Mitte höher als der Bildschirm, schiebt sie die Zeitleiste hinaus.
+            let (m, b, l, r, st) = (mid.clone(), bottom.clone(), left.clone(), right.clone(), lstack.clone());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                let h = |w: &gtk::Widget| w.measure(gtk::Orientation::Vertical, -1).0;
+                let wd = |w: &gtk::Widget| w.measure(gtk::Orientation::Horizontal, -1).0;
+                eprintln!("Mindesthöhen: Mitte {} Zeitleiste {} links {} rechts {}", h(m.upcast_ref()), h(b.upcast_ref()), h(l.upcast_ref()), h(r.upcast_ref()));
+                eprintln!("Mindestbreiten: links {} (zugeteilt {}) rechts {} (zugeteilt {})", wd(l.upcast_ref()), l.width(), wd(r.upcast_ref()), r.width());
+                let mut c = st.first_child();
+                while let Some(w) = c { eprintln!("  Seite {:?}: {}", st.page(&w).name(), h(&w)); c = w.next_sibling(); }
+            });
+        }
 
         let ed = Rc::new(Editor {
             app: Rc::downgrade(app),
             root,
             st: RefCell::new(State {
                 project, path, dirty: false, sel: vec![], playhead: 0.0, undo: vec![], redo: vec![], tool: Tool::Select, view_zoom: 0.0, view_pan: (0.0, 0.0),
-                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], canvas_drag: None, tl_drag: None, guides: vec![],
+                tl_pps: 60.0, tl_scroll: 0.0, tl_vscroll: 0.0, range: None, range_tracks: vec![], tl_cut: false, cut_all: true, cut_hover: None, clipboard: vec![], item_clipboard: None, canvas_drag: None, tl_drag: None, guides: vec![], board_item: None, item_delta: (0.0, 0.0),
             }),
             engine,
             canvas: canvas_area,
@@ -552,6 +746,9 @@ impl Editor {
             last_autosave: Cell::new(std::time::Instant::now()),
             media_sig: RefCell::new(String::new()),
             updating_scroll: Cell::new(false),
+            canvas_overlay,
+            wb: RefCell::new(None),
+            wb_applying: Cell::new(false),
         });
 
         let p = props::Props::new(&ed);
@@ -588,6 +785,9 @@ impl Editor {
         on!(b_undo, e => e.undo());
         on!(b_redo, e => e.redo());
         on!(b_export, e => export::open(&e));
+        { let p = export_pop.clone(); on!(b_exp_video, e => { p.popdown(); export::open(&e); }); }
+        { let p = export_pop.clone(); on!(b_exp_audio, e => { p.popdown(); super::audioexport::open(&e, None); }); }
+        on!(b_wb, e => e.save_whiteboard_version());
         on!(note_close, e => e.note_rev.set_reveal_child(false));
         on!(ed.play_btn, e => e.toggle_play());
         on!(b_start, e => e.seek(0.0));
@@ -626,6 +826,14 @@ impl Editor {
                     e.canvas.queue_draw();
                 }
             });
+        }
+        for (b, id) in sym_btns {
+            let weak = Rc::downgrade(&ed);
+            b.connect_clicked(move |_| { if let Some(e) = weak.upgrade() { e.add_symbol(id); } });
+        }
+        for (b, preset) in pre_btns {
+            let weak = Rc::downgrade(&ed);
+            b.connect_clicked(move |_| { if let Some(e) = weak.upgrade() { e.add_preset(preset); } });
         }
         for (b, kind, shape, icon) in ann_btns {
             let weak = Rc::downgrade(&ed);
@@ -701,6 +909,8 @@ impl Editor {
 
     pub fn window(&self) -> Option<gtk::ApplicationWindow> { self.app.upgrade().map(|a| a.window.clone()) }
 
+    pub fn hide_note(&self) { self.note_rev.set_reveal_child(false); }
+
     pub fn show_note(&self, text: &str) {
         self.note.set_text(text);
         self.note_rev.set_reveal_child(true);
@@ -758,7 +968,7 @@ impl Editor {
         self.timeline.queue_draw();
     }
 
-    fn sync_engine(&self) {
+    pub(crate) fn sync_engine(&self) {
         // Neue Medien zuerst laden, solange nichts ausgeliehen ist: GES lässt dabei die Hauptschleife laufen.
         let t0 = std::time::Instant::now();
         let uris = { let st = self.st.borrow(); crate::engine::project_uris(&st.project) };
@@ -776,6 +986,7 @@ impl Editor {
             let mut st = self.st.borrow_mut();
             st.dirty = true;
             for c in st.project.clips.iter_mut() { crate::annot::fit_text_height(c); }
+            crate::ops::sync_connections(&mut st.project);
             let ids: HashSet<u64> = st.project.clips.iter().map(|c| c.id).collect();
             st.sel.retain(|id| ids.contains(id));
             let d = st.project.duration();
@@ -791,6 +1002,8 @@ impl Editor {
         self.refresh_props();
         self.update_time();
         timeline::update_scrollbar(self);
+        // Änderung von außen (Liste, Rückgängig): Zeichenfläche auf den Stand bringen
+        if !self.wb_applying.get() { super::wbedit::reload(self); }
     }
 
     pub fn refresh_props(&self) {
@@ -828,6 +1041,24 @@ impl Editor {
         }
     }
 
+    /// Whiteboard des Projekts als neue Version in das wsrec-Paket schreiben (edits/whiteboard.vN.jsonl).
+    pub fn save_whiteboard_version(&self) {
+        let res = { let mut st = self.st.borrow_mut(); crate::wsrec::save_version(&mut st.project) };
+        match res {
+            Ok((v, f)) => {
+                self.save();
+                self.refresh_props();
+                // gibt es schon eine Schritt-Anleitung, bekommt sie eine neue Fassung; die alte bleibt
+                let guide = { let st = self.st.borrow(); crate::anleitung::new_version(&st.project, &f, v) };
+                let extra = match guide { Ok(Some(g)) => format!(" Neue Fassung der Schritt-Anleitung: {}.", g.display()), Err(e) => format!(" Die Schritt-Anleitung konnte nicht erneuert werden: {e}"), _ => String::new() };
+                self.show_note(&format!("Whiteboard als Version {v} gespeichert: {}. Die ursprüngliche Aufnahme bleibt unverändert.{extra}", f.display()));
+            }
+            Err(e) => {
+                if let Some(w) = self.window() { super::message(&w, "Die Whiteboard-Version konnte nicht gespeichert werden", &e.to_string()); }
+            }
+        }
+    }
+
     pub fn pause(&self) {
         self.engine.borrow_mut().pause();
         self.play_icon.set("play");
@@ -846,6 +1077,7 @@ impl Editor {
             self.st.borrow_mut().playhead = pos;
             self.refresh_props();
         } else {
+            super::wbedit::leave(self);
             let ph = self.st.borrow().playhead;
             let mut e = self.engine.borrow_mut();
             if (e.position() - ph).abs() > 0.02 { e.seek(ph); }
@@ -868,6 +1100,7 @@ impl Editor {
         self.timeline.queue_draw();
         self.update_time();
         if !self.engine.borrow().is_playing() { self.refresh_props(); }
+        super::wbedit::reload(self);
     }
 
     pub fn step(&self, frames: i32) {
@@ -1054,6 +1287,7 @@ impl Editor {
     pub fn select(&self, id: Option<u64>, toggle: bool) {
         {
             let mut st = self.st.borrow_mut();
+            let before = st.sel.clone();
             match id {
                 None => st.sel.clear(),
                 Some(id) => {
@@ -1064,6 +1298,7 @@ impl Editor {
                     }
                 }
             }
+            if st.sel != before { st.board_item = None; }
         }
         self.canvas.queue_draw();
         self.timeline.queue_draw();
@@ -1101,6 +1336,98 @@ impl Editor {
         self.edit(|p| { for id in &ids { ops::split_clip(p, *id, t); } });
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Marken (Kapitel und Hinweise für den Schnitt)
+
+    /// Marke am Abspielkopf setzen oder, wenn dort schon eine ist, entfernen.
+    pub fn toggle_mark(&self, cut: bool) {
+        let (t, near, n) = { let st = self.st.borrow(); let t = st.playhead; (t, st.project.mark_near(t, 1.5 / st.project.fps.max(1) as f64), st.project.marks.iter().filter(|m| m.cut == cut).count()) };
+        if let Some(i) = near {
+            self.edit(|p| { p.marks.remove(i); });
+            self.show_note("Marke entfernt.");
+            return;
+        }
+        let label = if cut { "Hier kürzen".to_string() } else { format!("Kapitel {}", n + 1) };
+        self.edit(|p| { p.marks.push(crate::model::Mark { t, label, cut }); p.sort_marks(); });
+        self.show_note(if cut { "Hinweis für den Schnitt gesetzt (rot). Rechtsklick im Zeitlineal schneidet bis zur nächsten Marke." } else { "Kapitelmarke gesetzt. Rechtsklick im Zeitlineal benennt sie um." });
+    }
+
+    /// Zur vorigen (`dir` < 0) oder nächsten Marke springen.
+    pub fn jump_mark(&self, dir: i32) {
+        let target = {
+            let st = self.st.borrow();
+            let t = st.playhead;
+            if dir < 0 { st.project.marks.iter().rev().find(|m| m.t < t - 1e-3).map(|m| m.t) } else { st.project.marks.iter().find(|m| m.t > t + 1e-3).map(|m| m.t) }
+        };
+        match target {
+            Some(t) => { if self.engine.borrow().is_playing() { self.pause(); } self.seek(t); }
+            None => self.show_note(if self.st.borrow().project.marks.is_empty() { "Noch keine Marken. M setzt eine am Abspielkopf." } else { "Keine weitere Marke in dieser Richtung." }),
+        }
+    }
+
+    /// Von Marke `i` bis zur nächsten Marke (oder zum Ende) herausschneiden und zusammenfügen.
+    pub fn cut_to_next_mark(&self, i: usize) {
+        let (a, b) = {
+            let st = self.st.borrow();
+            let Some(m) = st.project.marks.get(i) else { return };
+            (m.t, st.project.marks.get(i + 1).map(|n| n.t).unwrap_or(st.project.duration()))
+        };
+        if b - a < 0.05 { self.show_note("Zwischen den Marken liegt nichts zum Herausschneiden."); return; }
+        self.edit(|p| {
+            ops::cut_range(p, a, b, &[], true);
+            // die Marke selbst war nur der Hinweis: sie verschwindet mit dem Bereich
+            if let Some(k) = p.marks.iter().position(|m| (m.t - a).abs() < 1e-6 && m.cut) { p.marks.remove(k); }
+        });
+        self.seek(a);
+        self.show_note(&format!("{} herausgeschnitten.", crate::ops::chapter_time(b - a).replace(':', " min ") + " s"));
+    }
+
+    /// Menü für eine Marke (oder zum Setzen einer neuen an `t`) an der Stelle x, y der Zeitleiste.
+    pub fn mark_menu(self: &Rc<Self>, idx: Option<usize>, t: f64, x: f64, y: f64) {
+        let pop = gtk::Popover::new();
+        pop.set_parent(&self.timeline);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        pop.set_has_arrow(true);
+        let bx = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        bx.set_margin_top(8); bx.set_margin_bottom(8); bx.set_margin_start(8); bx.set_margin_end(8);
+        pop.set_child(Some(&bx));
+        pop.connect_closed(|p| { let p = p.clone(); glib::idle_add_local_once(move || p.unparent()); });
+        let weak = Rc::downgrade(self);
+        let button = |text: &str| { let b = gtk::Button::with_label(text); b.add_css_class("flat"); b.set_halign(gtk::Align::Fill); if let Some(l) = b.child().and_downcast::<gtk::Label>() { l.set_xalign(0.0); } b };
+        match idx {
+            Some(i) => {
+                let (label, cut) = { let st = self.st.borrow(); let m = &st.project.marks[i]; (m.label.clone(), m.cut) };
+                let entry = gtk::Entry::new();
+                entry.set_text(&label);
+                entry.set_width_chars(26);
+                bx.append(&entry);
+                { let (w, pop) = (weak.clone(), pop.clone()); entry.connect_activate(move |en| {
+                    let txt = en.text().trim().to_string();
+                    if let Some(e) = w.upgrade() { if !txt.is_empty() { e.edit(|p| { if let Some(m) = p.marks.get_mut(i) { m.label = txt; } }); } }
+                    pop.popdown();
+                }); }
+                let b_kind = button(if cut { "Zu Kapitel machen" } else { "Zu Hinweis für den Schnitt machen" });
+                { let (w, pop) = (weak.clone(), pop.clone()); b_kind.connect_clicked(move |_| { if let Some(e) = w.upgrade() { e.edit(|p| { if let Some(m) = p.marks.get_mut(i) { m.cut = !m.cut; } }); } pop.popdown(); }); }
+                let b_cut = button("Bis zur nächsten Marke herausschneiden");
+                { let (w, pop) = (weak.clone(), pop.clone()); b_cut.connect_clicked(move |_| { pop.popdown(); if let Some(e) = w.upgrade() { e.cut_to_next_mark(i); } }); }
+                let b_del = button("Marke löschen");
+                { let (w, pop) = (weak.clone(), pop.clone()); b_del.connect_clicked(move |_| { if let Some(e) = w.upgrade() { e.edit(|p| { if i < p.marks.len() { p.marks.remove(i); } }); } pop.popdown(); }); }
+                bx.append(&b_kind);
+                bx.append(&b_cut);
+                bx.append(&b_del);
+            }
+            None => {
+                for (text, cut) in [("Kapitelmarke hier setzen (M)", false), ("Hinweis für den Schnitt hier setzen (Umschalt + M)", true)] {
+                    let b = button(text);
+                    let (w, pop) = (weak.clone(), pop.clone());
+                    b.connect_clicked(move |_| { pop.popdown(); if let Some(e) = w.upgrade() { e.seek(t); e.toggle_mark(cut); } });
+                    bx.append(&b);
+                }
+            }
+        }
+        pop.popup();
+    }
+
     /// Schere ein- oder ausschalten.
     pub fn set_cut_tool(&self, on: bool) {
         let was = {
@@ -1136,7 +1463,44 @@ impl Editor {
         self.edit(|p| { for id in &ids { ops::split_clip(p, *id, t); } });
     }
 
+    /// Element eines Whiteboard-Abschnitts auswählen (der Clip ist schon ausgewählt)
+    pub fn select_board_item(&self, item: Option<String>) {
+        super::wbedit::select(self, item.clone());
+        self.st.borrow_mut().board_item = item;
+        self.canvas.queue_draw();
+        self.refresh_props();
+    }
+
+    /// Element des ausgewählten Whiteboard-Abschnitts ändern (mit Rückgängig-Schritt)
+    pub fn edit_board_item(&self, item: &str, f: impl FnOnce(&mut BoardItem)) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit(|p| {
+            if let Some(it) = p.clip_mut(id).and_then(|c| c.board.iter_mut().find(|i| i.id == item)) { f(it); }
+        });
+    }
+
+    /// Wie `edit_board_item`, fasst aber schnelles Tippen zu einem Rückgängig-Schritt zusammen
+    pub fn edit_board_item_typing(&self, item: &str, f: impl FnOnce(&mut BoardItem)) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit_coalesced(&format!("board_text:{id}:{item}"), |p| {
+            if let Some(it) = p.clip_mut(id).and_then(|c| c.board.iter_mut().find(|i| i.id == item)) { f(it); }
+        });
+    }
+
+    /// Element aus dem ausgewählten Whiteboard-Abschnitt löschen
+    pub fn delete_board_item(&self, item: &str) {
+        let Some(id) = self.st.borrow().sel.first().copied() else { return };
+        self.edit(|p| { if let Some(c) = p.clip_mut(id) { c.board.retain(|i| i.id != item); } });
+        let mut st = self.st.borrow_mut();
+        if st.board_item.as_deref() == Some(item) { st.board_item = None; }
+        drop(st);
+        self.refresh_props();
+    }
+
     pub fn delete(&self, ripple: bool) {
+        // Ein Element eines Whiteboard-Abschnitts ausgewählt: nur das Element löschen
+        let item = { let st = self.st.borrow(); if st.sel.len() == 1 && st.project.clip(st.sel[0]).map(|c| c.kind == Kind::Board).unwrap_or(false) { st.board_item.clone() } else { None } };
+        if let Some(item) = item { self.delete_board_item(&item); return; }
         let (sel, range, only, cut) = { let st = self.st.borrow(); (st.sel.clone(), st.range, st.range_tracks.clone(), st.tl_cut) };
         if let Some((a, b)) = range {
             // Ein markierter Bereich geht vor: mit `ripple` herausnehmen und zusammenfügen, sonst nur herausnehmen.
@@ -1331,6 +1695,54 @@ impl Editor {
         if self.st.borrow().project.duration() > 0.0 { let ph = self.st.borrow().playhead; self.seek(ph); }
     }
 
+    /// Fertige Markierung (siehe `ops::add_preset`) am Abspielkopf; „lupe“ wartet auf einen Klick in die Vorschau.
+    pub fn add_preset(&self, preset: &str) {
+        if preset == "lupe" {
+            self.set_tool(Tool::Lupe);
+            self.show_note("Lupe: Klicke in der Vorschau auf die Stelle, die vergrößert werden soll. Esc bricht ab.");
+            return;
+        }
+        let t = self.st.borrow().playhead;
+        let mut new_id = None;
+        self.edit(|p| { new_id = ops::add_preset(p, preset, t); });
+        self.select(new_id, false);
+        self.set_tool(Tool::Select);
+        let ph = self.st.borrow().playhead;
+        self.seek(ph);
+    }
+
+    /// Lupe an der Stelle (Projektpixel) des Videos unter dem Abspielkopf anlegen.
+    pub fn place_magnifier(&self, x: f64, y: f64) {
+        let (t, src) = {
+            let st = self.st.borrow();
+            let t = st.playhead;
+            let screen = st.project.wsrec.as_ref().map(|l| l.screen.clone()).unwrap_or_default();
+            let under: Vec<&Clip> = st.project.visual_clips_at(t).into_iter().filter(|c| c.kind == Kind::Video && c.name != "Lupe" && x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h).collect();
+            let src = under.iter().find(|c| !screen.is_empty() && c.path == screen).or(under.last()).map(|c| c.id);
+            (t, src)
+        };
+        self.set_tool(Tool::Select);
+        let Some(src) = src else { self.show_note("An dieser Stelle liegt kein Video. Die Lupe vergrößert einen Ausschnitt des Bildschirmvideos."); return };
+        let mut new_id = None;
+        self.edit(|p| { new_id = ops::add_magnifier(p, src, x, y, t); });
+        self.select(new_id, false);
+        self.seek(t);
+        self.show_note("Lupe angelegt. Größe und Platz lassen sich wie bei jedem Clip ändern, der Ausschnitt unter „Zuschnitt“.");
+    }
+
+    /// SOP-Symbol am Abspielkopf einfügen. Das Bild kommt in den Projektordner (symbole/), damit das Projekt vollständig bleibt.
+    pub fn add_symbol(&self, id: &str) {
+        let Some(f) = crate::sop::file_in(&self.project_dir().join("symbole"), id).or_else(|| crate::sop::cache_file(id)) else { return };
+        let file = f.to_string_lossy().to_string();
+        let t = self.st.borrow().playhead;
+        let mut new_id = 0;
+        self.edit(|p| { new_id = ops::add_symbol(p, id, &file, t); });
+        self.select(Some(new_id), false);
+        self.set_tool(Tool::Select);
+        let ph = self.st.borrow().playhead;
+        self.seek(ph);
+    }
+
     /// Dateien importieren; mit `place` kommen sie zusätzlich am Abspielkopf auf die Zeitleiste.
     /// Ordner des Projekts: Hier liegen die Projektdatei, die Aufnahmen und unter `medien/` alles Importierte.
     pub fn project_dir(&self) -> PathBuf {
@@ -1406,12 +1818,67 @@ impl Editor {
     }
 
     pub fn copy(&self, cut: bool) {
+        // Ein Element eines Whiteboard-Abschnitts ausgewählt: nur das Element kopieren
+        let item = {
+            let st = self.st.borrow();
+            st.sel.first().filter(|_| st.sel.len() == 1).and_then(|id| st.project.clip(*id)).filter(|c| c.kind == Kind::Board)
+                .and_then(|c| st.board_item.as_deref().and_then(|iid| c.board.iter().find(|i| i.id == iid)).map(|it| {
+                    let until = crate::annot::board_item_until(c, it);
+                    let len = if until.is_finite() { (until - crate::annot::board_item_time(c, it)).max(0.0) } else { f64::INFINITY };
+                    (it.clone(), len)
+                }))
+        };
+        if let Some(item) = item {
+            let iid = item.0.id.clone();
+            { let mut st = self.st.borrow_mut(); st.item_clipboard = Some(item); st.clipboard.clear(); }
+            if cut { self.delete_board_item(&iid); } else { self.show_note("Element kopiert. Strg+V fügt es am Abspielkopf ein."); }
+            return;
+        }
         let clips: Vec<Clip> = { let st = self.st.borrow(); st.project.clips.iter().filter(|c| st.sel.contains(&c.id)).cloned().collect() };
         if clips.is_empty() { return; }
-        self.st.borrow_mut().clipboard = clips;
+        { let mut st = self.st.borrow_mut(); st.clipboard = clips; st.item_clipboard = None; }
         if cut { self.delete(false); }
     }
+
+    /// Kopiertes Whiteboard-Element einfügen: in den gewählten Abschnitt, sonst in den Abschnitt am
+    /// Abspielkopf. Es erscheint am Abspielkopf, etwas versetzt, damit es vom Original zu unterscheiden ist.
+    fn paste_board_item(&self, item: BoardItem, len: f64) -> bool {
+        let target = {
+            let st = self.st.borrow();
+            let ph = st.playhead;
+            let chosen = st.sel.first().and_then(|id| st.project.clip(*id)).filter(|c| c.kind == Kind::Board).map(|c| c.id);
+            chosen.or_else(|| st.project.clips.iter().filter(|c| c.kind == Kind::Board && ph >= c.start - 1e-6 && ph < c.end() - 1e-6).map(|c| c.id).next())
+        };
+        let Some(cid) = target else {
+            self.show_note("Zum Einfügen eines Whiteboard-Elements den Abspielkopf in einen Whiteboard-Abschnitt stellen.");
+            return true;
+        };
+        let ph = self.st.borrow().playhead;
+        let mut new_id = String::new();
+        self.edit(|p| {
+            let fps = p.fps;
+            let nid = format!("e{}", p.new_id());
+            let Some(c) = p.clip_mut(cid) else { return };
+            let frame = 1.0 / fps.max(1) as f64;
+            let a = ops::snap_frame((ph - c.start).clamp(0.0, (c.duration - frame).max(0.0)), fps);
+            let mut it = item;
+            it.id = nid.clone();
+            it.t = ((c.inpoint + a) * 10000.0).round() / 10000.0;
+            it.until = if len.is_finite() && a + len < c.duration - 1e-4 { Some(((c.inpoint + a + len.max(frame)) * 10000.0).round() / 10000.0) } else { None };
+            crate::whiteboard::shift_state(&mut it.state, 0.02, 0.02);
+            c.board.push(it);
+            new_id = nid;
+        });
+        if new_id.is_empty() { return true; }
+        self.select(Some(cid), false);
+        self.select_board_item(Some(new_id));
+        self.changed();
+        true
+    }
+
     pub fn paste(&self) {
+        let item = self.st.borrow().item_clipboard.clone();
+        if let Some((item, len)) = item { if self.paste_board_item(item, len) { return; } }
         let (clips, t) = { let st = self.st.borrow(); (st.clipboard.clone(), st.playhead) };
         if clips.is_empty() { return; }
         let first = clips.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
@@ -1516,6 +1983,8 @@ impl Editor {
     }
 
     fn key_pressed(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        // Whiteboard wird bearbeitet: alle Tasten gehören der Zeichenfläche
+        if super::wbedit::active(self).is_some() { return false; }
         // in Eingabefeldern gelten die normalen Tasten
         if std::env::var_os("WS_DEBUG").is_some() { eprintln!("Taste {:?}, Fokus {:?}", key.name(), self.window().and_then(|w| gtk::prelude::GtkWindowExt::focus(&w)).map(|w| w.type_().name().to_string())); }
         if let Some(w) = self.window().and_then(|w| gtk::prelude::GtkWindowExt::focus(&w)) {
@@ -1527,6 +1996,10 @@ impl Editor {
         match (ctrl, name.as_str()) {
             (false, "space") => self.toggle_play(),
             (false, "s") | (false, "S") => self.split(),
+            (false, "m") => self.toggle_mark(false),
+            (false, "M") => self.toggle_mark(true),
+            (false, "comma") => self.jump_mark(-1),
+            (false, "period") => self.jump_mark(1),
             (false, "x") | (false, "X") => { let on = !self.st.borrow().tl_cut; self.set_cut_tool(on); }
             (false, "Delete") | (false, "BackSpace") => self.delete(shift),
             (false, "Home") => self.seek(0.0),

@@ -67,6 +67,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Vorhandene Elemente korrigieren ab 0.22.6
+
+- Klick mit einem Werkzeug auf ein **vorhandenes** Element nimmt dieses Element, statt ein neues darüber anzulegen. Das gilt für Pfeil, Rahmen, Kreis, Nummer, Symbol und Text, bei der Aufnahme und im Editor. Ziehen verschiebt das Element, bei Rahmen und Kreisen ändern die Griffe die Größe, Entf löscht es.
+- **Text:** Klick mit dem Text-Werkzeug in einen vorhandenen Text öffnet ihn zur Korrektur, auch in der zweiten oder dritten Zeile. Die Lage eines Textes wird jetzt genau gemessen (vorher nur geschätzt, daneben entstand ein neuer Text).
+- Pfeile und Linien zählen nur auf dem Strich, leere Rahmen und Kreise nur auf dem Rand: Innerhalb eines Rahmens lässt sich weiter ein neuer Rahmen oder Pfeil zeichnen. Gefüllte Formen, Texte, Nummern, Symbole und Karten zählen auf ihrer ganzen Fläche.
+- Neu entsteht ein Element auf freier Fläche. Mit **Umschalt** entsteht es auch über einem vorhandenen.
+
 ### Monitor wählen und aktivem Bildschirm folgen ab 0.22.5
 
 - Unter Hyprland reicht das Feld **Monitor** im Aufnahmefenster: WS.Video öffnet den gewählten Monitor selbst, ohne Auswahlfenster, und zeigt ihn gleich in der Vorschau. „Quelle wählen …“ braucht es nur noch für ein einzelnes Fenster oder einen Bereich; wählst du dort einen Monitor, stellt sich das Feld von selbst darauf ein.

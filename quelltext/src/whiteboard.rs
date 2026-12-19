@@ -120,12 +120,12 @@ impl Tool {
     pub const ALL: [(Tool, &'static str, &'static str, &'static str); 11] = [
         (Tool::Move, "select", "Auswählen und verschieben: Klick wählt, Umschalt+Klick mehrere, Rahmen aufziehen wählt alles darin; beim Ziehen rasten Kanten an Hilfslinien ein, Griffe ändern die Größe; eine Karte auf eine andere ziehen fügt sie als Baustein ein (Umschalt = nur ablegen); Entf, Strg+D, Strg+Z/Y, Pfeiltasten", "V"),
         (Tool::Pointer, "laser", "Zeiger (Laserpunkt, verschwindet von selbst)", "Z"),
-        (Tool::Arrow, "arrow", "Pfeil", "P"),
-        (Tool::Rect, "rect", "Einrahmen", "R"),
-        (Tool::Ellipse, "ellipse", "Einkreisen", "K"),
-        (Tool::Number, "number", "Nummer (1, 2, 3 …)", "N"),
-        (Tool::Symbol, "symbol", "SOP-Symbol: aus dem Feld auf die Fläche ziehen oder wählen und klicken", "S"),
-        (Tool::Text, "text", "Text: klicken und tippen, Enter = fertig, Umschalt+Enter = neue Zeile, Esc = abbrechen; Klick in eine Karte bearbeitet die Zeile", "T"),
+        (Tool::Arrow, "arrow", "Pfeil. Klick auf ein vorhandenes Element nimmt dieses: ziehen verschiebt es (Umschalt = trotzdem neuer Pfeil)", "P"),
+        (Tool::Rect, "rect", "Einrahmen. Klick auf ein vorhandenes Element nimmt dieses: ziehen verschiebt es, Griffe ändern die Größe (Umschalt = trotzdem neu)", "R"),
+        (Tool::Ellipse, "ellipse", "Einkreisen. Klick auf ein vorhandenes Element nimmt dieses: ziehen verschiebt es (Umschalt = trotzdem neu)", "K"),
+        (Tool::Number, "number", "Nummer (1, 2, 3 …). Klick auf eine vorhandene Nummer nimmt diese: ziehen verschiebt sie (Umschalt = trotzdem neu)", "N"),
+        (Tool::Symbol, "symbol", "SOP-Symbol: aus dem Feld auf die Fläche ziehen oder wählen und klicken. Klick auf ein vorhandenes Element nimmt dieses (Umschalt = trotzdem neu)", "S"),
+        (Tool::Text, "text", "Text: klicken und tippen, Enter = fertig, Umschalt+Enter = neue Zeile, Esc = abbrechen. Klick in einen vorhandenen Text oder eine Karte korrigiert ihn; Klick auf ein anderes Element nimmt es (Umschalt = trotzdem neuer Text)", "T"),
         (Tool::Pen, "pen", "Freihand", "F"),
         (Tool::Marker, "highlighter", "Neonstift zum Markieren (Grün, Gelb, Rot, Blau, Grau)", "M"),
         (Tool::Fill, "bucket", "Füllen: Kreis oder Rahmen anklicken (Umschalt+Klick = Umrandung in Farbe und Stärke)", "E"),
@@ -197,17 +197,36 @@ fn r5(v: f64) -> f64 { (v * 100000.0).round() / 100000.0 }
 
 
 /// Umriss eines Objekts (x, y, b, h als Anteil), für Treffer und Magnete
+thread_local! {
+    /// Größe der Fläche in Pixeln (für die genaue Lage von Texten); gesetzt beim Zeichnen
+    static AREA_PX: Cell<(f64, f64)> = const { Cell::new((1920.0, 1080.0)) };
+}
+
+/// Lage eines Textes (0..1), mit Pango gemessen wie beim Zeichnen, auch mehrzeilig
+fn text_bbox(st: &Value) -> Option<[f64; 4]> {
+    let (w, h) = AREA_PX.with(|a| a.get());
+    let p = f4(st, "rect").map(|r| (r[0], r[1])).or_else(|| f2(st, "pos"))?;
+    let size = fnum(st, "size", 0.03) * h;
+    let hand = fs(st, "font") == "hand";
+    let ctx = pangocairo::FontMap::default().create_context();
+    let layout = gtk::pango::Layout::new(&ctx);
+    let mut fd = gtk::pango::FontDescription::from_string(if hand { "Caveat Bold" } else { "Sans Bold" });
+    fd.set_absolute_size(size.max(1.0) * gtk::pango::SCALE as f64);
+    layout.set_font_description(Some(&fd));
+    let text = fs(st, "text");
+    layout.set_text(if text.is_empty() { " " } else { &text });
+    let (tw, th) = layout.pixel_size();
+    let (tw, th) = (tw.max(1) as f64, th.max(1) as f64);
+    // mit Hintergrund: der Zettel zählt mit
+    let (px, py) = if fs(st, "fill").is_empty() { (0.0, 0.0) } else if hand { (size * 0.6, size * 0.36) } else { (size * 0.3, size * 0.15) };
+    Some([p.0 - px / w, p.1 - py / h, (tw + px * 2.0) / w, (th + py * 2.0) / h])
+}
+
 fn obj_bbox(st: &Value) -> Option<[f64; 4]> {
     let ty = fs(st, "type");
     match ty.as_str() {
         "rect" | "ellipse" | "card" | "blur" => f4(st, "rect"),
-        "text" => {
-            let p = f2(st, "pos")?;
-            let size = fnum(st, "size", 0.03);
-            let n = fs(st, "text").chars().count().max(1) as f64;
-            // grob geschätzt: Bildschirme sind breiter als hoch (16:9)
-            Some([p.0, p.1, size * 0.62 * n * 9.0 / 16.0, size * 1.3])
-        }
+        "text" => text_bbox(st),
         "marker" | "icon" | "pointer" => {
             let p = f2(st, "pos")?;
             let r = fnum(st, "size", 0.05) / 2.0;
@@ -215,7 +234,22 @@ fn obj_bbox(st: &Value) -> Option<[f64; 4]> {
         }
         "arrow" | "line" => {
             let (a, b) = (f2(st, "from")?, f2(st, "to")?);
-            Some([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()])
+            let curve = fnum(st, "curve", 0.0);
+            if curve == 0.0 { return Some([a.0.min(b.0), a.1.min(b.1), (a.0 - b.0).abs(), (a.1 - b.1).abs()]); }
+            // gebogen: Kurve wie beim Zeichnen (quadratisch, Kontrollpunkt neben der Mitte) abtasten
+            let (w, h) = AREA_PX.with(|x| x.get());
+            let (ax, ay, bx, by) = (a.0 * w, a.1 * h, b.0 * w, b.1 * h);
+            let len = (bx - ax).hypot(by - ay).max(1.0);
+            let (nx, ny) = (-(by - ay) / len, (bx - ax) / len);
+            let (kx, ky) = ((ax + bx) / 2.0 + nx * curve * len, (ay + by) / 2.0 + ny * curve * len);
+            let (mut x0, mut y0, mut x1, mut y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+            for i in 1..16 {
+                let t = i as f64 / 16.0;
+                let (u, v) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t));
+                let (x, y) = (u * ax + v * kx + t * t * bx, u * ay + v * ky + t * t * by);
+                x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y);
+            }
+            Some([x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h])
         }
         "pen" => {
             let pts = st.get("points")?.as_array()?;
@@ -515,6 +549,8 @@ struct Board {
     me: RefCell<std::rc::Weak<Board>>,
     /// Auswahl-Werkzeug
     sel: RefCell<Vec<String>>,
+    /// mit einem Zeichenwerkzeug ein vorhandenes Element gegriffen (Ziehen verschiebt es)
+    grab: Cell<bool>,
     gesture: RefCell<Gesture>,
     guides: RefCell<Vec<[f64; 4]>>,
     rubber: RefCell<Option<[f64; 4]>>,
@@ -644,6 +680,49 @@ impl Board {
             let Some(r) = obj_bbox(st) else { return false };
             let m = 0.008;
             p.0 >= r[0] - m && p.0 <= r[0] + r[2] + m && p.1 >= r[1] - m && p.1 <= r[1] + r[3] + m
+        }).map(|o| o.0.clone())
+    }
+    /// Element genau unter dem Punkt (oberstes zuerst): Linien, Pfeile und leere Rahmen nur auf dem Strich,
+    /// Texte, Nummern, Symbole, Karten und gefüllte Formen auf ihrer Fläche. Für Klicks mit Zeichenwerkzeugen.
+    fn grab_hit(&self, p: (f64, f64)) -> Option<String> {
+        let (w, h) = self.size();
+        AREA_PX.with(|a| a.set((w, h)));
+        let (px, py) = (p.0 * w, p.1 * h);
+        let tol = 9.0;
+        let objs = self.objects.borrow();
+        objs.iter().rev().filter(|o| fs(&o.1, "type") != "pointer").find(|(_, st)| {
+            let ty = fs(st, "type");
+            let fill = fs(st, "fill");
+            let filled = matches!(ty.as_str(), "rect" | "ellipse") && !fill.is_empty() && col(&fill).3 > 0.0;
+            if matches!(ty.as_str(), "text" | "marker" | "icon" | "card" | "blur") || filled {
+                let Some(r) = obj_bbox(st) else { return false };
+                let m = if ty == "text" { 6.0 } else { 3.0 };
+                if ty == "ellipse" {
+                    let (cx, cy, rx, ry) = ((r[0] + r[2] / 2.0) * w, (r[1] + r[3] / 2.0) * h, (r[2] * w / 2.0).max(1.0), (r[3] * h / 2.0).max(1.0));
+                    return ((px - cx) / rx).powi(2) + ((py - cy) / ry).powi(2) <= 1.0;
+                }
+                return px >= r[0] * w - m && px <= (r[0] + r[2]) * w + m && py >= r[1] * h - m && py <= (r[1] + r[3]) * h + m;
+            }
+            // sonst: das Element in ein kleines Bild um den Punkt zeichnen und nachsehen, ob dort etwas ist
+            let Some(r) = obj_bbox(st) else { return false };
+            // gebogene Pfeile wölben sich aus ihrem Rahmen heraus
+            let bulge = match (f2(st, "from"), f2(st, "to")) { (Some(a), Some(b)) => fnum(st, "curve", 0.0).abs() * ((b.0 - a.0) * w).hypot((b.1 - a.1) * h) * 0.1, _ => 0.0 };
+            let pad = tol + (fnum(st, "width", 0.005) * h).max(1.5) * 3.5 + bulge + if fs(st, "style") == "hand" { 8.0 } else { 0.0 };
+            if px < r[0] * w - pad || px > (r[0] + r[2]) * w + pad || py < r[1] * h - pad || py > (r[1] + r[3]) * h + pad { return false; }
+            let n = (tol * 2.0) as i32 + 1;
+            let Ok(mut img) = cairo::ImageSurface::create(cairo::Format::A8, n, n) else { return false };
+            {
+                let Ok(cr) = cairo::Context::new(&img) else { return false };
+                cr.translate(tol - px, tol - py);
+                draw_object(&cr, st, w, h);
+            }
+            img.flush();
+            let stride = img.stride() as usize;
+            let Ok(data) = img.data() else { return false };
+            (0..n as usize).any(|y| (0..n as usize).any(|x| {
+                let (dx, dy) = (x as f64 - tol, y as f64 - tol);
+                dx * dx + dy * dy <= tol * tol && data[y * stride + x] > 40
+            }))
         }).map(|o| o.0.clone())
     }
     /// Eimer: Kreis oder Rahmen unter dem Punkt mit der aktuellen Farbe füllen
@@ -992,6 +1071,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
         num_btns: RefCell::new(Vec::new()),
         me: RefCell::new(std::rc::Weak::new()),
         sel: RefCell::new(Vec::new()),
+        grab: Cell::new(false),
         gesture: RefCell::new(Gesture::None),
         guides: RefCell::new(Vec::new()),
         rubber: RefCell::new(None),
@@ -1321,6 +1401,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             // Monitor auf der Fläche (im Editor: dort, wo der Abschnitt in der Vorschau liegt)
             let (v, vis) = b.view();
             let (w, h) = (v[2].max(1.0), v[3].max(1.0));
+            AREA_PX.with(|a| a.set((w, h)));
             let _ = cr.save();
             cr.rectangle(vis[0], vis[1], vis[2], vis[3]);
             cr.clip();
@@ -1339,7 +1420,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
                 }
             }
             // gefüllte Kreise und Rahmen sind Hintergrund: zuerst, dann der Rest
-            let filled = |st: &Value| matches!(fs(st, "type").as_str(), "rect" | "ellipse") && col_of(&fs(st, "fill")).3 > 0.0;
+            let filled = |st: &Value| matches!(fs(st, "type").as_str(), "rect" | "ellipse") && !fs(st, "fill").is_empty() && col_of(&fs(st, "fill")).3 > 0.0;
             let editing = match b.edit.borrow().as_ref().map(|e| &e.target) { Some(EditTarget::Text(id)) => id.clone(), _ => String::new() };
             for (_, st) in b.objects.borrow().iter().filter(|o| filled(&o.1)) { draw_object(cr, st, w, h); }
             for (_, st) in b.objects.borrow().iter().filter(|o| !filled(&o.1) && o.0 != editing) { draw_object(cr, st, w, h); }
@@ -1393,6 +1474,28 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             }
             // Kästchen einer Aufgabe in einer Karte: abhaken (mit jedem Werkzeug außer Stift und Zeiger)
             if !matches!(b.tool.get(), Tool::Pen | Tool::Marker | Tool::Pointer) && b.toggle_check_at(p) { return; }
+            // Klick mit einem Zeichenwerkzeug auf ein vorhandenes Element: dieses nehmen statt ein neues darüber
+            // anzulegen (Ziehen verschiebt, Griffe ändern die Größe). Umschalt = trotzdem neu.
+            b.grab.set(false);
+            let t = b.tool.get();
+            if matches!(t, Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Number | Tool::Symbol | Tool::Text) {
+                let on_handle = b.handle_at(p);
+                let target = if shift { None } else if on_handle { b.sel.borrow().first().cloned() } else { b.grab_hit(p) };
+                if let Some(id) = target {
+                    let ty = b.get(&id).map(|v| fs(&v, "type")).unwrap_or_default();
+                    // Text-Werkzeug auf Text oder Karte: korrigieren (weiter unten)
+                    if !(t == Tool::Text && !on_handle && matches!(ty.as_str(), "text" | "card")) {
+                        b.grab.set(true);
+                        b.sel_begin_on(p, false, Some(id));
+                        b.area.queue_draw();
+                        return;
+                    }
+                } else if !b.sel.borrow().is_empty() {
+                    // neues Element: Auswahl aufheben
+                    b.sel.borrow_mut().clear();
+                    b.sel_changed();
+                }
+            }
             match b.tool.get() {
                 Tool::Fill => {
                     // oberste Form unter dem Klick füllen oder (Umschalt) umranden
@@ -1439,8 +1542,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
                 Tool::Text => {
                     // in einer Karte die Zeile bearbeiten, auf einem Text diesen, sonst neuer Text
                     if let Some(id) = b.card_at(p) { if b.start_edit_at(&id, p) { return; } }
-                    let txt = b.objects.borrow().iter().rev().filter(|o| fs(&o.1, "type") == "text")
-                        .find(|o| obj_bbox(&o.1).map(|r| p.0 >= r[0] && p.0 <= r[0] + r[2] && p.1 >= r[1] && p.1 <= r[1] + r[3]).unwrap_or(false)).map(|o| o.0.clone());
+                    let txt = if shift { None } else { b.grab_hit(p).filter(|id| b.get(id).map(|v| fs(&v, "type") == "text").unwrap_or(false)) };
                     if let Some(id) = txt { b.start_edit_at(&id, p); return; }
                     b.start_text(p);
                 }
@@ -1455,7 +1557,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             let s = ds.get();
             let p = (s.0 + dx / w, s.1 + dy / h);
             let t = b.tool.get();
-            if t == Tool::Move {
+            if t == Tool::Move || b.grab.get() {
                 let sh = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
                 b.sel_update(s, p, sh, false);
                 b.area.queue_draw();
@@ -1490,9 +1592,10 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             let p = (s.0 + dx / w, s.1 + dy / h);
             let t = b.tool.get();
             *b.preview.borrow_mut() = None;
-            if t == Tool::Move {
+            if t == Tool::Move || b.grab.get() {
                 let sh = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
                 b.sel_update(s, p, sh, true);
+                b.grab.set(false);
                 b.area.queue_draw();
                 return;
             }
@@ -1992,7 +2095,20 @@ impl Board {
 
     // ---- Geste des Auswahl-Werkzeugs
 
-    fn sel_begin(&self, p: (f64, f64), shift: bool) {
+    /// Liegt der Punkt auf einem Griff der einzelnen Auswahl?
+    fn handle_at(&self, p: (f64, f64)) -> bool {
+        let (w, h) = self.size();
+        let s = self.sel.borrow();
+        if s.len() != 1 { return false; }
+        let Some(st) = self.get(&s[0]) else { return false };
+        let ty = fs(&st, "type");
+        let Some(r) = f4(&st, "rect") else { return false };
+        if !matches!(ty.as_str(), "rect" | "ellipse" | "card") { return false; }
+        handle_points(&r).iter().enumerate().any(|(i, hp)| (ty != "card" || i == 3 || i == 7) && ((hp.0 - p.0) * w).abs() <= HANDLE_PX + 2.0 && ((hp.1 - p.1) * h).abs() <= HANDLE_PX + 2.0)
+    }
+    fn sel_begin(&self, p: (f64, f64), shift: bool) { self.sel_begin_on(p, shift, None) }
+    /// wie `sel_begin`, aber mit vorgegebenem Element (Klick mit einem Zeichenwerkzeug)
+    fn sel_begin_on(&self, p: (f64, f64), shift: bool, forced: Option<String>) {
         let (w, h) = self.size();
         // Griff der einzelnen Auswahl?
         let single = { let s = self.sel.borrow(); if s.len() == 1 { Some(s[0].clone()) } else { None } };
@@ -2011,7 +2127,7 @@ impl Board {
                 }
             }
         }
-        match self.hit(p) {
+        match forced.or_else(|| self.hit(p)) {
             Some(id) => {
                 if shift {
                     let mut s = self.sel.borrow_mut();

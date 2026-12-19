@@ -164,6 +164,13 @@ pub fn draw(cr: &cairo::Context, name: &str, s: f64, col: (f64, f64, f64, f64)) 
         "circle" => { cr.arc(10.0, 10.0, 6.3, 0.0, 2.0 * PI); let _ = cr.stroke(); }
         "arrow" => { line(&[(4.0, 16.0), (15.5, 4.5)]); line(&[(9.5, 4.5), (15.5, 4.5), (15.5, 10.5)]); let _ = cr.stroke(); }
         "line" => { line(&[(4.0, 16.0), (16.0, 4.0)]); let _ = cr.stroke(); }
+        "pen" => { line(&[(4.0, 16.0), (5.0, 12.5), (13.5, 4.0), (16.0, 6.5), (7.5, 15.0)]); cr.close_path(); let _ = cr.stroke(); line(&[(11.5, 6.0), (14.0, 8.5)]); let _ = cr.stroke(); }
+        "highlighter" => { line(&[(6.0, 12.0), (12.5, 5.5), (15.5, 8.5), (9.0, 15.0)]); cr.close_path(); let _ = cr.stroke(); line(&[(6.0, 12.0), (4.0, 16.0), (9.0, 15.0)]); let _ = cr.stroke(); cr.set_line_width(2.6); line(&[(3.0, 18.0), (17.0, 18.0)]); let _ = cr.stroke(); }
+        "laser" => { cr.arc(10.0, 10.0, 3.0, 0.0, 2.0 * PI); let _ = cr.fill(); cr.arc(10.0, 10.0, 6.5, 0.0, 2.0 * PI); let _ = cr.stroke(); }
+        "number" => { cr.arc(10.0, 10.0, 7.0, 0.0, 2.0 * PI); let _ = cr.stroke(); line(&[(8.2, 7.6), (10.4, 5.8), (10.4, 14.4)]); let _ = cr.stroke(); }
+        "symbol" => { line(&[(10.0, 3.0), (17.5, 16.0), (2.5, 16.0)]); cr.close_path(); let _ = cr.stroke(); line(&[(10.0, 8.0), (10.0, 11.6)]); let _ = cr.stroke(); cr.arc(10.0, 13.8, 1.0, 0.0, 2.0 * PI); let _ = cr.fill(); }
+        "card" => { crate::ui::rounded_rect(cr, 3.0, 3.0, 14.0, 14.0, 2.5); let _ = cr.stroke(); line(&[(6.0, 7.0), (14.0, 7.0)]); let _ = cr.stroke(); line(&[(6.0, 10.5), (7.5, 12.0), (9.5, 9.5)]); line(&[(11.0, 11.0), (14.0, 11.0)]); line(&[(6.0, 14.2), (14.0, 14.2)]); let _ = cr.stroke(); }
+        "side" => { line(&[(3.0, 7.0), (17.0, 7.0)]); line(&[(13.5, 3.5), (17.0, 7.0), (13.5, 10.5)]); line(&[(17.0, 13.0), (3.0, 13.0)]); line(&[(6.5, 9.5), (3.0, 13.0), (6.5, 16.5)]); let _ = cr.stroke(); }
         "blur" => { for (i, y) in [5.0, 8.3, 11.6, 15.0].iter().enumerate() { for (j, x) in [5.0, 8.3, 11.6, 15.0].iter().enumerate() { if (i + j) % 2 == 0 { cr.rectangle(x - 1.4, y - 1.4, 2.8, 2.8); } } } let _ = cr.fill(); }
         "screen" => { super::rounded_rect(cr, 2.5, 4.0, 15.0, 10.0, 1.5); let _ = cr.stroke(); line(&[(7.0, 17.0), (13.0, 17.0)]); line(&[(10.0, 14.0), (10.0, 17.0)]); let _ = cr.stroke(); }
         "camera" => { super::rounded_rect(cr, 2.5, 5.5, 10.5, 9.0, 2.0); let _ = cr.stroke(); line(&[(13.0, 9.0), (17.5, 6.2), (17.5, 13.8), (13.0, 11.0)]); let _ = cr.stroke(); }
@@ -188,6 +195,17 @@ pub fn draw(cr: &cairo::Context, name: &str, s: f64, col: (f64, f64, f64, f64)) 
         "transition" => { super::rounded_rect(cr, 3.0, 5.0, 14.0, 10.0, 1.5); let _ = cr.stroke(); line(&[(3.5, 14.5), (16.5, 5.5), (16.5, 14.5)]); cr.close_path(); let _ = cr.fill(); }
         "motion" => { line(&[(3.0, 10.0), (13.0, 10.0)]); line(&[(9.5, 6.5), (13.0, 10.0), (9.5, 13.5)]); let _ = cr.stroke(); cr.arc(16.0, 10.0, 1.6, 0.0, 2.0 * PI); let _ = cr.fill(); }
         "wand" => { line(&[(4.0, 16.0), (12.5, 7.5)]); let _ = cr.stroke(); line(&[(14.5, 2.5), (14.5, 6.5)]); line(&[(12.5, 4.5), (16.5, 4.5)]); line(&[(16.5, 9.5), (16.5, 12.5)]); line(&[(15.0, 11.0), (18.0, 11.0)]); line(&[(8.0, 3.0), (8.0, 5.5)]); line(&[(6.8, 4.2), (9.2, 4.2)]); let _ = cr.stroke(); }
+        "bucket" => {
+            // Farbeimer: schräger Eimer mit Tropfen
+            line(&[(4.0, 9.0), (10.0, 3.0), (16.0, 9.0), (10.0, 15.0), (4.0, 9.0)]);
+            let _ = cr.stroke();
+            line(&[(4.0, 9.0), (16.0, 9.0)]);
+            let _ = cr.stroke();
+            cr.move_to(17.0, 12.0);
+            cr.curve_to(15.5, 14.5, 15.5, 16.5, 17.0, 16.5);
+            cr.curve_to(18.5, 16.5, 18.5, 14.5, 17.0, 12.0);
+            let _ = cr.fill();
+        }
         "palette" => {
             cr.arc(10.0, 10.0, 7.0, 0.0, 2.0 * PI);
             let _ = cr.stroke();

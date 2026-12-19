@@ -174,6 +174,30 @@ pub fn thumbnail(path: &str, at: f64, height: i32) -> Option<Frame> {
     frame
 }
 
+/// Genaues Einzelbild zur Zeit `at` (für die Schritt-Anleitung), Höhe `height` (0 = Originalgröße).
+pub fn frame_at(path: &str, at: f64, height: i32) -> Option<Frame> {
+    let scale = if height > 0 { format!(",height={height}") } else { String::new() };
+    let desc = format!(
+        "uridecodebin uri=\"{}\" ! videoconvert ! videoscale ! video/x-raw,format=BGRx{scale},pixel-aspect-ratio=1/1 ! appsink name=sink sync=false max-buffers=1",
+        path_uri(path)
+    );
+    let pipeline = gst::parse::launch(&desc).ok()?;
+    let bin = pipeline.clone().downcast::<gst::Bin>().ok()?;
+    let sink = bin.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?;
+    pipeline.set_state(gst::State::Paused).ok()?;
+    let (res, _, _) = pipeline.state(gst::ClockTime::from_seconds(5));
+    let mut frame = None;
+    if res.is_ok() {
+        if at > 0.0 {
+            let _ = pipeline.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, ct(at));
+            let _ = pipeline.state(gst::ClockTime::from_seconds(5));
+        }
+        if let Some(sample) = sink.try_pull_preroll(gst::ClockTime::from_seconds(3)) { frame = sample_to_frame(&sample); }
+    }
+    let _ = pipeline.set_state(gst::State::Null);
+    frame
+}
+
 /// Lautstärke-Spitzen einer Datei (100 Werte je Sekunde) für die Wellenform.
 pub fn waveform(path: &str) -> Option<Vec<f32>> {
     let desc = format!(
@@ -651,10 +675,17 @@ impl Builder {
             }
             Kind::Audio => (path_uri(&c.path), Geo::Media, ges::TrackType::AUDIO, c.inpoint),
             Kind::Image => (path_uri(&c.path), Geo::Media, ges::TrackType::VIDEO, 0.0),
-            Kind::Text | Kind::Shape | Kind::Arrow => {
+            Kind::Text | Kind::Shape | Kind::Arrow | Kind::Stroke => {
                 let r = annot::render(c)?;
                 image = Some(r.path);
                 ("bild".to_string(), Geo::Padded(r.pad), ges::TrackType::VIDEO, 0.0)
+            }
+            Kind::Board => {
+                // wird gerade über der Vorschau bearbeitet: dort zeichnet die Zeichenfläche selbst
+                if annot::board_editing() == Some(c.id) { return None; }
+                // alle Elemente eines Abschnitts in einem Clip; `wsimage` blendet sie zu ihrer Zeit ein
+                image = Some(annot::board_desc(c));
+                ("bild".to_string(), Geo::Padded(0.0), ges::TrackType::VIDEO, 0.0)
             }
             Kind::Blur => return None,
         };
@@ -1525,6 +1556,9 @@ impl ExportJob {
         let duration = p.duration();
         if duration <= 0.0 { anyhow::bail!("Das Projekt ist leer."); }
         let scale = o.height as f64 / p.height.max(1) as f64;
+        // private Projektkarten nicht ausgeben
+        let filtered = crate::ops::for_export(p);
+        let p = &filtered;
         let mut builder = Builder::new(p, scale);
         builder.sync(p);
         builder.timeline.commit_sync();

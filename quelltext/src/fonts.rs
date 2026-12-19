@@ -67,6 +67,23 @@ pub fn reload() {
 }
 
 /// Mitgelieferte Schriften (AppImage) für dieses Programm anmelden. Vor dem ersten Text aufrufen.
+/// Handschrift für Notizen und Hinweise (Caveat, SIL Open Font License, liegt im Programm)
+pub const HAND: &str = "Caveat";
+static CAVEAT: &[u8] = include_bytes!("../paket/schriften/Caveat.ttf");
+
+/// Handschrift bereitstellen: einmal in den Zwischenspeicher schreiben und für dieses Programm anmelden.
+pub fn add_handwriting() {
+    let base = std::env::var("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".cache"));
+    let dir = base.join("ws-video/schriften");
+    let f = dir.join("Caveat.ttf");
+    if std::fs::metadata(&f).map(|m| m.len() as usize != CAVEAT.len()).unwrap_or(true) {
+        if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&f, CAVEAT).is_err() { return; }
+    }
+    if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) {
+        unsafe { FcConfigAppFontAddDir(std::ptr::null_mut(), c.as_ptr()); }
+    }
+}
+
 pub fn add_bundled() {
     let Some(dir) = std::env::var_os("WS_FONT_DIR") else { return };
     if !std::path::Path::new(&dir).is_dir() { return; }

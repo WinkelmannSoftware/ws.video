@@ -11,6 +11,8 @@ pub enum Mode {
     Resize(usize),
     Crop(usize),
     Pan,
+    /// Element eines Whiteboard-Abschnitts verschieben (`State::board_item`)
+    Item,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +96,12 @@ fn handle_cursor(i: usize) -> &'static str {
 fn clip_at(p: &Project, t: f64, x: f64, y: f64) -> Option<u64> {
     for c in p.visual_clips_at(t) {
         if p.track(c.track).map(|t| t.locked).unwrap_or(false) { continue; }
+        // Whiteboard-Abschnitt: nur dort greifbar, wo eines seiner Elemente zu sehen ist
+        if c.kind == Kind::Board {
+            if p.track(c.track).map(|t| t.hidden).unwrap_or(false) { continue; }
+            if crate::annot::board_item_at(c, t, x, y).is_some() { return Some(c.id); }
+            continue;
+        }
         let (cx, cy, cw, ch) = c.rect_at(t);
         // schmale Pfeile und Linien bekommen etwas Rand zum Greifen
         let m = if c.kind == Kind::Arrow { 12.0 } else { 0.0 };
@@ -196,6 +204,32 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
     for id in &st.sel {
         let Some(c) = st.project.clip(*id) else { continue };
         if !c.is_visual() || t < c.start - 1e-6 || t > c.end() + 1e-6 { continue; }
+        if c.kind == Kind::Board {
+            // wird gerade auf der Zeichenfläche bearbeitet: die zeigt die Auswahl selbst
+            if crate::annot::board_editing() == Some(c.id) { continue; }
+            // Whiteboard-Abschnitt: Rahmen um das gewählte Element (beim Ziehen an der neuen Stelle),
+            // die übrigen sichtbaren Elemente dünn gestrichelt
+            let dragging = st.canvas_drag.as_ref().map(|d| d.mode == Mode::Item && d.moved).unwrap_or(false);
+            for it in c.board.iter().filter(|i| crate::annot::board_item_shown(c, i, t - c.start)) {
+                let Some(r) = crate::annot::board_item_rect_at(c, it, t - c.start) else { continue };
+                let chosen = st.board_item.as_deref() == Some(it.id.as_str());
+                let (dx, dy) = if chosen && dragging { st.item_delta } else { (0.0, 0.0) };
+                let (wx, wy) = v.to_widget(r.0 + dx, r.1 + dy);
+                if chosen {
+                    cr.set_source_rgb(accent.0, accent.1, accent.2);
+                    cr.set_line_width(2.0);
+                    cr.set_dash(&[], 0.0);
+                } else {
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.45);
+                    cr.set_line_width(1.0);
+                    cr.set_dash(&[3.0, 3.0], 0.0);
+                }
+                cr.rectangle(wx - 3.5, wy - 3.5, r.2 * v.s + 7.0, r.3 * v.s + 7.0);
+                let _ = cr.stroke();
+                cr.set_dash(&[], 0.0);
+            }
+            continue;
+        }
         let r = c.rect_at(t);
         let (wx, wy) = v.to_widget(r.0, r.1);
         let (ww, wh) = (r.2 * v.s, r.3 * v.s);
@@ -306,7 +340,7 @@ fn apply_drag(p: &mut Project, d: &Drag, dx: f64, dy: f64, free: bool, guides: &
             c.crop = [((x0 - f.0) / f.2).clamp(0.0, 0.98), ((y0 - f.1) / f.3).clamp(0.0, 0.98), ((f.0 + f.2 - x1) / f.2).clamp(0.0, 0.98), ((f.1 + f.3 - y1) / f.3).clamp(0.0, 0.98)];
             set_target_rect(c, d.st_time, (x0, y0, x1 - x0, y1 - y0));
         }
-        Mode::Pan => {}
+        Mode::Pan | Mode::Item => {}
     }
 }
 
@@ -332,6 +366,15 @@ pub fn setup(ed: &Rc<Editor>) {
             let double = button == 1 && now.wrapping_sub(lt) < 450 && (x - lx).abs() < 6.0 && (y - ly).abs() < 6.0;
             if std::env::var_os("WS_DEBUG").is_some() { eprintln!("Druck: Taste {button} Zeit {now} zuletzt {lt} Ort {x:.0},{y:.0} doppelt {double}"); }
             last_press.set(if double { (0, -100.0, -100.0) } else { (now, x, y) });
+            if double && e.selected_clip().map(|c| c.kind == Kind::Board).unwrap_or(false) {
+                // Doppelklick auf einen Whiteboard-Abschnitt: mit den Werkzeugen der Aufnahme bearbeiten
+                let (clip, item) = { let st = e.st.borrow(); (st.sel.first().copied(), st.board_item.clone()) };
+                if let Some(clip) = clip {
+                    let w = Rc::downgrade(&e);
+                    glib::idle_add_local_once(move || { if let Some(e) = w.upgrade() { super::wbedit::enter(&e, clip, item); } });
+                }
+                return;
+            }
             if double && e.selected_clip().map(|c| c.kind == Kind::Text).unwrap_or(false) {
                 // erst nach der Klick-Verarbeitung: sonst holt sich die Vorschau den Fokus zurück
                 let p = e.props.borrow().clone();
@@ -346,11 +389,12 @@ pub fn setup(ed: &Rc<Editor>) {
                 return;
             }
             if button != 1 { return; }
+            if tool == Tool::Lupe { e.place_magnifier(px, py); return; }
             // Griffe des ausgewählten Clips
             if sel.len() == 1 {
                 let c = e.st.borrow().project.clip(sel[0]).cloned();
                 if let Some(c) = c {
-                    if c.is_visual() && t >= c.start - 1e-6 && t <= c.end() + 1e-6 {
+                    if c.is_visual() && c.kind != Kind::Board && t >= c.start - 1e-6 && t <= c.end() + 1e-6 {
                         let r = c.rect_at(t);
                         let (wx, wy) = v.to_widget(r.0, r.1);
                         if let Some(i) = handle_at((wx, wy, r.2 * v.s, r.3 * v.s), x, y) {
@@ -368,6 +412,14 @@ pub fn setup(ed: &Rc<Editor>) {
                 Some(id) => {
                     e.select(Some(id), state.contains(gdk::ModifierType::CONTROL_MASK));
                     let c = e.st.borrow().project.clip(id).cloned();
+                    if let Some(c) = c.as_ref().filter(|c| c.kind == Kind::Board) {
+                        // Element des Whiteboard-Abschnitts: auswählen und verschieben
+                        let item = crate::annot::board_item_at(c, t, px, py);
+                        e.st.borrow_mut().item_delta = (0.0, 0.0);
+                        e.select_board_item(item);
+                        e.st.borrow_mut().canvas_drag = Some(Drag { mode: Mode::Item, clip: id, orig: c.clone(), st_time: 0.0, start_pan: pan, moved: false, live: false });
+                        return;
+                    }
                     if let Some(c) = c {
                         let st_time = c.source_time(t);
                         e.st.borrow_mut().canvas_drag = Some(Drag { mode: Mode::Move, clip: id, orig: c, st_time, start_pan: pan, moved: false, live: true });
@@ -387,13 +439,23 @@ pub fn setup(ed: &Rc<Editor>) {
                 e.canvas.queue_draw();
                 return;
             }
+            let v = view(&e);
+            if d.mode == Mode::Item {
+                // erst beim Loslassen übernehmen: Das Element wird dann einmal neu gezeichnet
+                if !d.moved && dx.abs() < 3.0 && dy.abs() < 3.0 { return; }
+                let mut st = e.st.borrow_mut();
+                if let Some(sd) = st.canvas_drag.as_mut() { sd.moved = true; }
+                st.item_delta = (dx / v.s, dy / v.s);
+                drop(st);
+                e.canvas.queue_draw();
+                return;
+            }
             if !d.moved {
                 if dx.abs() < 3.0 && dy.abs() < 3.0 { return; }
                 d.moved = true;
                 e.begin_change();
                 if let Some(sd) = e.st.borrow_mut().canvas_drag.as_mut() { sd.moved = true; }
             }
-            let v = view(&e);
             let free = g.current_event_state().contains(gdk::ModifierType::SHIFT_MASK);
             let mut guides = Vec::new();
             e.modify(d.live, |p| apply_drag(p, &d, dx / v.s, dy / v.s, free, &mut guides, 8.0 / v.s));
@@ -407,6 +469,16 @@ pub fn setup(ed: &Rc<Editor>) {
             let d = e.st.borrow_mut().canvas_drag.take();
             e.st.borrow_mut().guides.clear();
             if let Some(d) = d {
+                if d.mode == Mode::Item {
+                    let (delta, item) = { let st = e.st.borrow(); (st.item_delta, st.board_item.clone()) };
+                    if let (true, Some(item)) = (d.moved, item) {
+                        let (bw, bh) = (d.orig.w.max(1.0), d.orig.h.max(1.0));
+                        e.edit_board_item(&item, |it| crate::whiteboard::shift_state(&mut it.state, delta.0 / bw, delta.1 / bh));
+                    }
+                    e.st.borrow_mut().item_delta = (0.0, 0.0);
+                    e.canvas.queue_draw();
+                    return;
+                }
                 if d.moved && d.mode != Mode::Pan { e.changed(); } else { e.canvas.queue_draw(); }
             }
         });
@@ -431,7 +503,7 @@ pub fn setup(ed: &Rc<Editor>) {
                 let mut found = false;
                 if st.sel.len() == 1 {
                     if let Some(c) = st.project.clip(st.sel[0]) {
-                        if c.is_visual() && t >= c.start - 1e-6 && t <= c.end() + 1e-6 {
+                        if c.is_visual() && c.kind != Kind::Board && t >= c.start - 1e-6 && t <= c.end() + 1e-6 {
                             let r = c.rect_at(t);
                             let (wx, wy) = v.to_widget(r.0, r.1);
                             if let Some(i) = handle_at((wx, wy, r.2 * v.s, r.3 * v.s), x, y) { cursor = handle_cursor(i); found = true; }

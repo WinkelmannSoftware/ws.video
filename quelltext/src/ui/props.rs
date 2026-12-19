@@ -57,6 +57,7 @@ pub struct Props {
     updating: Cell<bool>,
     shown_clip: Cell<u64>,
     cursor_cache: RefCell<HashMap<String, Rc<CursorData>>>,
+    board: Rc<super::boardpanel::BoardPanel>,
     s_project: gtk::Box, s_head: gtk::Box, s_geo: gtk::Box, s_crop: gtk::Box, s_shape: gtk::Box, s_chroma: gtk::Box, s_bg: gtk::Box, bg_mode: gtk::DropDown, b_bg: gtk::Button, s_fade: gtk::Box,
     s_anim: gtk::Box, s_audio: gtk::Box, s_text: gtk::Box, s_colors: gtk::Box, s_arrow: gtk::Box, s_blur: gtk::Box, s_cursor: gtk::Box,
     title: gtk::Label, name: gtk::Entry, time_info: gtk::Label,
@@ -71,7 +72,7 @@ pub struct Props {
     a_gate: gtk::Scale, a_bass: gtk::Scale, a_treble: gtk::Scale, a_status: gtk::Label,
     text: gtk::TextView, font: gtk::FontDialogButton, font_size: gtk::SpinButton, bold: gtk::ToggleButton, italic: gtk::ToggleButton, align: gtk::DropDown, text_color: gtk::ColorDialogButton, outline: gtk::SpinButton, outline_color: gtk::ColorDialogButton, sel_color: gtk::ColorDialogButton, gfont: gtk::Entry, b_gfont: gtk::Button,
     fill: gtk::ColorDialogButton, stroke: gtk::ColorDialogButton, stroke_w: gtk::SpinButton,
-    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton,
+    arrow_dir: gtk::DropDown, arrow_head: gtk::CheckButton, arrow_curve: gtk::Scale, hand: gtk::CheckButton, b_card_file: gtk::Button,
     blur: gtk::Scale, pixelate: gtk::CheckButton,
     s_look: gtk::Box, brightness: gtk::Scale, contrast: gtk::Scale, saturation: gtk::Scale, temperature: gtk::Scale, vignette: gtk::Scale, flip_h: gtk::CheckButton, flip_v: gtk::CheckButton,
     cur_show: gtk::CheckButton, cur_scale: gtk::Scale, cur_smooth: gtk::Scale, cur_hl: gtk::CheckButton, cur_hl_color: gtk::ColorDialogButton,
@@ -119,6 +120,9 @@ impl Props {
         let time_info = label("", "ws-dim ws-small");
         s_head.append(&time_info);
         root.append(&s_head);
+
+        // Whiteboard-Abschnitt: Liste der Elemente
+        let board = super::boardpanel::BoardPanel::new(ed, &root);
 
         // Position und Größe
         let s_geo = section(&root, "Position und Größe");
@@ -279,6 +283,9 @@ impl Props {
         text.set_right_margin(6);
         let tscroll = gtk::ScrolledWindow::builder().child(&text).min_content_height(70).hscrollbar_policy(gtk::PolicyType::Never).build();
         s_text.append(&tscroll);
+        let b_card_file = gtk::Button::with_label("Bild, Video oder Datei zur Karte …");
+        b_card_file.set_tooltip_text(Some("Wird in den Projektordner übernommen und als Zeile in die Karte geschrieben"));
+        s_text.append(&b_card_file);
         let fd = gtk::FontDialog::new();
         let font = gtk::FontDialogButton::new(Some(fd));
         font.set_level(gtk::FontLevel::Family);
@@ -360,6 +367,10 @@ impl Props {
         row(&s_arrow, "Richtung", &arrow_dir);
         let arrow_head = gtk::CheckButton::with_label("Pfeilspitze");
         s_arrow.append(&arrow_head);
+        let arrow_curve = scale(-100.0, 100.0, 1.0);
+        row(&s_arrow, "Bogen", &arrow_curve);
+        let hand = gtk::CheckButton::with_label("Wie von Hand gezeichnet");
+        s_colors.append(&hand);
 
         let s_blur = section(&root, "Weichzeichner");
         let blur = scale(5.0, 100.0, 1.0);
@@ -425,14 +436,16 @@ impl Props {
             let order: [&gtk::Box; 15] = [&s_head, &s_text, &s_colors, &s_arrow, &s_blur, &s_geo, &s_anim, &s_cursor, &s_shape, &s_bg, &s_crop, &s_chroma, &s_look, &s_fade, &s_audio];
             let mut prev: gtk::Widget = s_project.clone().upcast();
             for b in order { root.reorder_child_after(b, Some(&prev)); prev = b.clone().upcast(); }
+            // Whiteboard-Abschnitt: die Liste der Elemente gleich unter dem Kopf
+            root.reorder_child_after(&board.root, Some(&s_head));
         }
         let p = Rc::new(Props {
-            root, ed: Rc::downgrade(ed), updating: Cell::new(false), shown_clip: Cell::new(0), cursor_cache: RefCell::new(HashMap::new()),
+            root, ed: Rc::downgrade(ed), updating: Cell::new(false), shown_clip: Cell::new(0), cursor_cache: RefCell::new(HashMap::new()), board,
             s_project, s_head, s_geo, s_crop, s_shape, s_chroma, s_bg, bg_mode, b_bg, s_fade, s_anim, s_audio, s_text, s_colors, s_arrow, s_blur, s_cursor,
             title, name, time_info, x, y, w, h, opacity, crop, shape, radius, border, border_color, shadow, border_row, b_circle: b_circle.clone(),
             chroma, chroma_color, chroma_tol, fade_in, fade_out, fade_in_kind, fade_out_kind, anim_list, volume, muted, volume_label,
             a_denoise, a_lowcut, a_compress, a_normalize, a_voice, a_gate, a_bass, a_treble, a_status,
-            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, blur, pixelate,
+            text, font, font_size, bold, italic, align, text_color, outline, outline_color, sel_color, gfont, b_gfont, fill, stroke, stroke_w, arrow_dir, arrow_head, arrow_curve, hand, b_card_file, blur, pixelate,
             s_look, brightness, contrast, saturation, temperature, vignette, flip_h, flip_v,
             cur_show, cur_scale, cur_smooth, cur_hl, cur_hl_color, cur_clicks, cur_click_color, cur_monitor, cur_info,
             proj_size, proj_w, proj_h, proj_fps,
@@ -551,6 +564,12 @@ impl Props {
         bind!(p.stroke_w, connect_value_changed, "stroke_w", |w, c, st| c.stroke_w = w.value());
         bind!(p.arrow_dir, connect_selected_notify, "arrow_dir", |w, c, st| c.arrow_dir = w.selected() as i32);
         bind!(p.arrow_head, connect_toggled, "arrow_head", |w, c, st| c.arrow_head = w.is_active());
+        bind!(p.arrow_curve, connect_value_changed, "curve", |w, c, st| c.curve = w.value() / 100.0);
+        bind!(p.hand, connect_toggled, "hand", |w, c, st| c.hand = w.is_active());
+        {
+            let weak = Rc::downgrade(&p);
+            p.b_card_file.connect_clicked(move |_| { if let Some(pp) = weak.upgrade() { pp.choose_card_file(); } });
+        }
         bind!(p.blur, connect_value_changed, "blur", |w, c, st| c.blur = w.value() / 100.0);
         bind!(p.font, connect_font_desc_notify, "font", |w, c, st| { if let Some(f) = w.font_desc().and_then(|d| d.family()) { c.font = f.to_string(); } });
         bind!(p.cur_show, connect_toggled, "cur_show", |w, c, st| { if let Some(k) = c.cursor.as_mut() { k.show = w.is_active(); } });
@@ -764,6 +783,37 @@ impl Props {
         });
     }
 
+    /// Bild, Video oder Datei für eine Projektkarte wählen: Datei in den
+    /// Projektordner übernehmen und als Kartenzeile anhängen
+    pub fn choose_card_file(self: &Rc<Self>) {
+        let Some(ed) = self.ed.upgrade() else { return };
+        let Some(win) = ed.window() else { return };
+        let d = gtk::FileDialog::builder().title("Datei für die Karte wählen").build();
+        let weak = Rc::downgrade(self);
+        d.open(Some(&win), gtk::gio::Cancellable::NONE, move |res| {
+            let (Ok(f), Some(pp)) = (res, weak.upgrade()) else { return };
+            let Some(path) = f.path() else { return };
+            let path = path.to_string_lossy().to_string();
+            let Some(ed) = pp.ed.upgrade() else { return };
+            let path = ed.adopt(&path);
+            let dir = ed.project_dir();
+            let shown = std::path::Path::new(&path).strip_prefix(&dir).map(|r| r.to_string_lossy().to_string()).unwrap_or(path.clone());
+            let ext = crate::annot::file_ext(&path).to_lowercase();
+            let prefix = match ext.as_str() {
+                "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" => "Bild",
+                "mp4" | "mkv" | "webm" | "mov" | "avi" => "Video",
+                _ => "Datei",
+            };
+            let b = pp.text.buffer();
+            let mut t = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
+            if !t.is_empty() && !t.ends_with('\n') { t.push('\n'); }
+            t.push_str(&format!("{prefix}: {shown}"));
+            b.set_text(&t);
+        });
+    }
+
+    /// Schreibmarke in das Textelement des Whiteboard-Abschnitts
+
     pub fn focus_text(&self) {
         self.text.grab_focus();
         let b = self.text.buffer();
@@ -850,6 +900,7 @@ impl Props {
             None => {
                 for b in [&self.s_head, &self.s_geo, &self.s_crop, &self.s_shape, &self.s_chroma, &self.s_bg, &self.s_fade, &self.s_anim, &self.s_audio, &self.s_text, &self.s_colors, &self.s_arrow, &self.s_blur, &self.s_cursor, &self.s_look] { vis(b, false); }
                 vis(&self.s_project, true);
+                self.board.refresh(ed, None);
                 self.shown_clip.set(0);
                 let idx = SIZES.iter().position(|s| s.0 == pw && s.1 == pht).unwrap_or(SIZES.len());
                 self.proj_size.set_selected(idx as u32);
@@ -870,13 +921,16 @@ impl Props {
                 self.bg_mode.set_selected(c.bg_mode.index());
                 self.b_bg.set_label(&if c.bg_image.is_empty() { "Bild wählen …".to_string() } else { format!("Bild: {}", std::path::Path::new(&c.bg_image).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()) });
                 vis(&self.s_fade, c.kind != Kind::Blur);
-                vis(&self.s_anim, visual && c.kind != Kind::Blur);
+                vis(&self.s_anim, visual && !matches!(c.kind, Kind::Blur | Kind::Board));
+                self.board.refresh(ed, if multi { None } else { Some(&c) });
                 vis(&self.s_audio, c.carries_audio());
                 vis(&self.s_text, c.kind == Kind::Text);
-                vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow));
+                vis(&self.s_colors, matches!(c.kind, Kind::Shape | Kind::Text | Kind::Arrow | Kind::Stroke));
                 vis(&self.s_arrow, c.kind == Kind::Arrow);
+                self.hand.set_visible(matches!(c.kind, Kind::Arrow | Kind::Shape));
+                self.b_card_file.set_visible(c.wb_card);
                 vis(&self.s_blur, c.kind == Kind::Blur);
-                vis(&self.s_look, visual && c.kind != Kind::Blur);
+                vis(&self.s_look, visual && !matches!(c.kind, Kind::Blur | Kind::Board));
                 self.pixelate.set_active(c.pixelate);
                 self.brightness.set_value(c.brightness * 100.0);
                 self.contrast.set_value(c.contrast * 100.0);
@@ -949,6 +1003,8 @@ impl Props {
                 self.stroke_w.set_value(c.stroke_w);
                 self.arrow_dir.set_selected(c.arrow_dir.clamp(0, 3) as u32);
                 self.arrow_head.set_active(c.arrow_head);
+                self.arrow_curve.set_value(c.curve * 100.0);
+                self.hand.set_active(c.hand);
                 self.blur.set_value(c.blur * 100.0);
                 if let Some(k) = &c.cursor {
                     self.cur_show.set_active(k.show);

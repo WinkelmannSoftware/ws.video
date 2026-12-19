@@ -1,5 +1,7 @@
 //! Oberfläche (GTK4) von WS.Video.
 pub mod app;
+pub mod boardpanel;
+pub mod wbedit;
 pub mod canvas;
 pub mod editor;
 pub mod export;

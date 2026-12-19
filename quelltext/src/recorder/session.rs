@@ -736,7 +736,11 @@ impl Recording {
                             let Some(rt) = pl.current_running_time() else { continue };
                             let Some(t) = sh.file_time(rt.nseconds()) else { continue };
                             let (x, y) = hypr::cursor_pos().map(|(x, y)| map(x, y)).unwrap_or(*lp.lock().unwrap());
-                            cur.lock().unwrap().clicks.push([t, button as f64, x, y]);
+                            // Fenster unter dem Klick (für die Schritt-Anleitung)
+                            let win = hypr::active_window().unwrap_or_default();
+                            let mut c = cur.lock().unwrap();
+                            c.clicks.push([t, button as f64, x, y]);
+                            if !win.is_empty() { c.windows.push((t, win)); }
                         }
                     }
                 }));
@@ -807,6 +811,9 @@ impl Recording {
         self.shared.paused.store(false, Ordering::SeqCst);
     }
     pub fn is_paused(&self) -> bool { self.shared.paused.load(Ordering::SeqCst) }
+
+    /// Zeit im Bildschirm-Video (Sekunden), None während einer Pause oder vor dem ersten Bild
+    pub fn screen_time(&self) -> Option<f64> { self.shared.file_time(self.running_ns()) }
 
     /// Aufgenommene Zeit ohne Pausen (Sekunden)
     pub fn elapsed(&self) -> f64 {

@@ -103,6 +103,20 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.25.0: Sprache erkennen, Untertitel, Anleitung mit Text
+
+Links das Mikrofon-Symbol „Sprache und Untertitel“:
+
+- **Text erkennen und Untertitel anlegen:** WS.Video schreibt mit, was du sagst (whisper.cpp mit dem Modell large-v3-turbo-german, komplett auf deinem Rechner). Beim ersten Mal fragt es nach dem Modell: herunterladen (574 MB, empfohlen, oder 1,6 GB) oder eine vorhandene Datei einbinden. Im Terminal geht das auch mit `ws-video --sprachmodell-laden`.
+- **Untertitel wie die Whiteboard-Elemente:** Spur „Untertitel“ ganz oben, jede Zeile ein eigener Balken. Ziehen verschiebt, Kanten ändern Beginn und Ende. Doppelklick, dann mit dem Text-Werkzeug in den Untertitel klicken korrigiert ihn, er bleibt dabei mittig.
+- **Geschnittenes passt:** Erkannt wird die ganze Tondatei, die Untertitel richten sich nach den Clips. Weggeschnittenes fehlt, Verschobenes rückt mit.
+- **Untertitel prüfen:** Unsicher erkannte Wörter und Wörter, die einem Begriff im Wörterbuch ähneln („Hyperland“ → „Hyprland“), kommen in eine Liste. Je Stelle: Anhören, Übernehmen, Passt so, Ins Wörterbuch. Nichts wird ohne dich geändert.
+- **Wörterbuch:** ein Begriff je Zeile (`~/.config/ws-video/woerterbuch.txt`). Die Erkennung bekommt die Begriffe als Vorgabe.
+- **Untertitel speichern:** SRT (YouTube) oder VTT (Webseiten).
+- **Schritt-Anleitung mit Text:** Gibt es zur Aufnahme eine Anleitung, entsteht eine neue Fassung, in der unter jedem Bild steht, was du dabei gesagt hast. Korrekturen aus der Prüfliste werden dort mit übernommen.
+- Der erkannte Text liegt im Projekt unter `text/` (JSON mit Zeit je Wort und als lesbare TXT-Datei) und wird nicht doppelt erkannt.
+- Ohne Oberfläche: `ws-video --text-erkennen projekt.wsvideo`, `ws-video --untertitel-export projekt.wsvideo ziel.srt`
+
 ## Neu in 0.9.1
 
 **Zweite Kamera.** Im Aufnahmefenster gibt es jetzt die Karte „Kamera 2“. Damit lässt sich neben der Kamera,

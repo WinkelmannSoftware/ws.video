@@ -57,11 +57,14 @@ pub struct Settings {
     pub ed_left: i32,
     pub ed_right: i32,
     pub ed_bottom: i32,
+    /// Spracherkennung: eingebundene oder heruntergeladene Modelldatei (leer = im Modellordner suchen)
+    pub speech_model: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            speech_model: String::new(),
             recent: Vec::new(),
             rec_screen: true,
             rec_camera: false,

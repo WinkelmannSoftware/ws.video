@@ -1105,6 +1105,8 @@ pub fn board_item_label(st: &serde_json::Value) -> String {
         "pen" => if parse_color(&s("color")).3 < 0.95 { "Neonstift".into() } else { "Stift".into() },
         "marker" => format!("Nummer {}", s("label")).trim().to_string(),
         "icon" => format!("Symbol: {}", crate::sop::label(&s("icon")).unwrap_or("?")),
+        // Untertitel: nur der Text, damit man in der Zeitleiste mitlesen kann
+        "text" if st.get("sub").and_then(|v| v.as_bool()).unwrap_or(false) => { let t = first(&s("text")); if t.is_empty() { "Untertitel".into() } else { t } }
         "text" => { let t = first(&s("text")); if t.is_empty() { "Text".into() } else { format!("Text: {t}") } }
         "card" => { let t = crate::annot::card_parse(&s("text")).title; if t.is_empty() { "Projektkarte".into() } else { format!("Projektkarte: {t}") } }
         "blur" => "Weichzeichner".into(),

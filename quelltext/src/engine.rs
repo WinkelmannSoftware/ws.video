@@ -1523,6 +1523,140 @@ pub fn encoder_settings(name: &str, kbps: u32, fps: u32, fast: bool) -> Vec<(Str
     out
 }
 
+/// Was beim Ton-Export ausgegeben wird.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioWhat {
+    /// Gesamter Ton des Projekts, so wie er im Video zu hören ist
+    All,
+    /// eine Spur, von 0 bis zu ihrem Ende (passt beim Wiedereinsetzen auf die Zeitleiste)
+    Track(u64),
+    /// ein Clip, von seinem Anfang bis zu seinem Ende
+    Clip(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioFormat { Wav, Flac }
+
+impl AudioFormat {
+    pub fn from_path(path: &str) -> AudioFormat { if path.to_lowercase().ends_with(".flac") { AudioFormat::Flac } else { AudioFormat::Wav } }
+    pub fn ext(self) -> &'static str { match self { AudioFormat::Wav => "wav", AudioFormat::Flac => "flac" } }
+}
+
+/// Projekt, das nur den gewünschten Ton enthält. `original`: ohne Lautstärke, Blenden und Tonbearbeitung,
+/// also so, wie es in der Quelle steht. Liefert dazu die Zeit, ab der die Datei auf der Zeitleiste beginnt.
+pub fn audio_project(p: &Project, what: AudioWhat, original: bool) -> Option<(Project, f64)> {
+    let mut q = p.clone();
+    let keep = |c: &Clip| c.carries_audio() && match what { AudioWhat::All => true, AudioWhat::Track(t) => c.track == t, AudioWhat::Clip(id) => c.id == id };
+    q.clips.retain(|c| keep(c));
+    if q.clips.is_empty() { return None; }
+    let mut offset = 0.0;
+    match what {
+        AudioWhat::All => {}
+        AudioWhat::Track(t) => { for tr in q.tracks.iter_mut() { if tr.id == t { tr.muted = false; } } }
+        AudioWhat::Clip(_) => {
+            offset = q.clips[0].start;
+            let t = q.clips[0].track;
+            for tr in q.tracks.iter_mut() { if tr.id == t { tr.muted = false; } }
+            q.clips[0].muted = false;
+            q.clips[0].start = 0.0;
+        }
+    }
+    for c in q.clips.iter_mut() {
+        // nur der Ton wird gebraucht, das Bild nicht erst entschlüsseln
+        c.has_video = false;
+        c.anims.clear();
+        if original {
+            c.volume = 1.0;
+            c.muted = false;
+            c.fade_in = 0.0;
+            c.fade_out = 0.0;
+            c.audio = Default::default();
+        }
+    }
+    if original { for tr in q.tracks.iter_mut() { tr.muted = false; } }
+    Some((q, offset))
+}
+
+/// Ton als WAV (24 Bit) oder FLAC ausgeben, ohne Bild.
+pub struct AudioExportJob {
+    pub pipeline: gst::Pipeline,
+    _builder: Builder,
+    pub duration: f64,
+    pub path: String,
+    /// Beginn der Datei auf der Zeitleiste
+    pub offset: f64,
+}
+
+impl AudioExportJob {
+    pub fn start(p: &Project, what: AudioWhat, original: bool, path: &str) -> anyhow::Result<AudioExportJob> {
+        let (q, offset) = audio_project(p, what, original).ok_or_else(|| anyhow::anyhow!("Hier ist kein Ton."))?;
+        let duration = q.duration();
+        if duration <= 0.0 { anyhow::bail!("Hier ist kein Ton."); }
+        let mut builder = Builder::new(&q, 0.05);
+        for t in builder.timeline.tracks() {
+            if t.track_type() == ges::TrackType::VIDEO { let _ = builder.timeline.remove_track(&t); }
+        }
+        builder.sync(&q);
+        builder.timeline.commit_sync();
+        let track = builder.timeline.tracks().into_iter().find(|t| t.track_type() == ges::TrackType::AUDIO).ok_or_else(|| anyhow::anyhow!("Keine Tonspur in der Zeitleiste"))?;
+        let pad = builder.timeline.pad_for_track(&track).ok_or_else(|| anyhow::anyhow!("Tonspur ohne Ausgang"))?;
+        let pipeline = gst::Pipeline::new();
+        let mk = |n: &str| gst::ElementFactory::make(n).build().map_err(|_| anyhow::anyhow!("GStreamer-Element {n} fehlt"));
+        let conv = mk("audioconvert")?;
+        let res = mk("audioresample")?;
+        let caps = mk("capsfilter")?;
+        let fmt = AudioFormat::from_path(path);
+        let (raw, enc) = match fmt {
+            AudioFormat::Wav => ("S24LE", mk("wavenc")?),
+            AudioFormat::Flac => ("S24_32LE", mk("flacenc")?),
+        };
+        caps.set_property("caps", gst::Caps::builder("audio/x-raw").field("format", raw).field("rate", 48000i32).build());
+        let sink = mk("filesink")?;
+        sink.set_property("location", path);
+        sink.set_property("sync", false);
+        pipeline.add(&builder.timeline)?;
+        pipeline.add_many([&conv, &res, &caps, &enc, &sink])?;
+        gst::Element::link_many([&conv, &res, &caps, &enc, &sink])?;
+        let sinkpad = conv.static_pad("sink").ok_or_else(|| anyhow::anyhow!("audioconvert ohne Eingang"))?;
+        pad.link(&sinkpad).map_err(|e| anyhow::anyhow!("Ton nicht verbunden: {e:?}"))?;
+        pipeline.set_state(gst::State::Playing)?;
+        Ok(AudioExportJob { pipeline, _builder: builder, duration, path: path.to_string(), offset })
+    }
+    pub fn progress(&self) -> f64 {
+        self.pipeline.query_position::<gst::ClockTime>().map(|t| (secs(t) / self.duration).clamp(0.0, 1.0)).unwrap_or(0.0)
+    }
+    pub fn poll(&self) -> Option<Result<(), String>> {
+        let bus = self.pipeline.bus()?;
+        while let Some(msg) = bus.pop() {
+            match msg.view() {
+                gst::MessageView::Eos(_) => { let _ = self.pipeline.set_state(gst::State::Null); return Some(Ok(())); }
+                gst::MessageView::Error(e) => {
+                    let _ = self.pipeline.set_state(gst::State::Null);
+                    return Some(Err(format!("{} ({})", e.error(), e.debug().map(|d| d.to_string()).unwrap_or_default())));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    /// Bis zum Ende warten (für Befehle ohne Oberfläche).
+    pub fn wait(&self) -> Result<(), String> {
+        let bus = self.pipeline.bus().ok_or("kein Bus")?;
+        loop {
+            let Some(msg) = bus.timed_pop(gst::ClockTime::from_seconds(600)) else { let _ = self.pipeline.set_state(gst::State::Null); return Err("Zeitüberschreitung".into()); };
+            match msg.view() {
+                gst::MessageView::Eos(_) => { let _ = self.pipeline.set_state(gst::State::Null); return Ok(()); }
+                gst::MessageView::Error(e) => { let _ = self.pipeline.set_state(gst::State::Null); return Err(format!("{} ({})", e.error(), e.debug().map(|d| d.to_string()).unwrap_or_default())); }
+                _ => {}
+            }
+        }
+    }
+    pub fn cancel(&self) {
+        let _ = self.pipeline.set_state(gst::State::Null);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportOpts {
     pub path: String,

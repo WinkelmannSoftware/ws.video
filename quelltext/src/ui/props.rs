@@ -242,13 +242,13 @@ impl Props {
         b_improve.set_tooltip_text(Some("Ein Klick: misst das Rauschen (zum Beispiel den Lüfter) und entfernt es, nimmt tiefes Poltern heraus, gleicht die Lautstärke an und bringt sie auf Normalmaß."));
         s_audio.append(&b_improve);
         let a_denoise = scale(0.0, 100.0, 1.0);
-        a_denoise.set_tooltip_text(Some("Rauschen entfernen. Links aus, rechts stark. Das Rauschen wird in den Pausen der Aufnahme gemessen."));
+        a_denoise.set_tooltip_text(Some("Rauschen entfernen. Links aus, rechts stark. Das Rauschen wird in den Pausen der Aufnahme gemessen. Die Pausen werden dabei von selbst mit abgesenkt, damit dort kein Restrauschen bleibt."));
         row(&s_audio, "Rauschen", &a_denoise);
         let a_lowcut = gtk::CheckButton::with_label("Brummen und Poltern entfernen");
         a_lowcut.set_tooltip_text(Some("Nimmt alles unter 80 Hertz heraus: Trittschall, Tischstöße, tiefes Brummen."));
         s_audio.append(&a_lowcut);
         let a_compress = scale(0.0, 100.0, 1.0);
-        a_compress.set_tooltip_text(Some("Lautstärke angleichen: Leise und laute Stellen rücken näher zusammen."));
+        a_compress.set_tooltip_text(Some("Lautstärke angleichen: Leise und laute Stellen rücken näher zusammen. Pausen werden dabei nicht lauter."));
         row(&s_audio, "Angleichen", &a_compress);
         let a_normalize = gtk::CheckButton::with_label("Normale Lautstärke");
         a_normalize.set_tooltip_text(Some("Bringt die Aufnahme auf eine übliche Lautstärke, damit alle Aufnahmen ähnlich laut sind. Ein Begrenzer verhindert Übersteuern."));
@@ -257,7 +257,7 @@ impl Props {
         a_voice.set_tooltip_text(Some("Hebt den Bereich an, in dem Sprache verständlich wird, und nimmt etwas Dumpfes heraus."));
         s_audio.append(&a_voice);
         let a_gate = scale(0.0, 100.0, 1.0);
-        a_gate.set_tooltip_text(Some("Pausen leiser: Zwischen den Sätzen wird der Ton abgesenkt."));
+        a_gate.set_tooltip_text(Some("Pausen leiser: Zwischen den Sätzen wird der Ton abgesenkt. Mit „Rauschen“ geschieht das schon von selbst, hier lässt es sich noch verstärken."));
         row(&s_audio, "Pausen", &a_gate);
         let a_bass = scale(-12.0, 12.0, 0.5);
         a_bass.add_mark(0.0, gtk::PositionType::Bottom, None);

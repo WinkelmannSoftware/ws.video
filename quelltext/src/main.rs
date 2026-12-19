@@ -73,6 +73,30 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if args.len() >= 4 && args[1] == "--ton-export" {
+        // ws-video --ton-export projekt.wsvideo ziel.wav|ziel.flac [alles|spur:NAME|clip:ID] [original]
+        let path = std::path::Path::new(&args[2]);
+        let p = model::Project::load(path)?;
+        let what = match args.get(4).map(|s| s.as_str()).unwrap_or("alles") {
+            w if w.starts_with("spur:") => {
+                let n = &w[5..];
+                let t = p.tracks.iter().find(|t| t.name == n || t.id.to_string() == n).ok_or_else(|| anyhow::anyhow!("Spur {n} gibt es nicht. Spuren: {}", p.tracks.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", ")))?;
+                engine::AudioWhat::Track(t.id)
+            }
+            w if w.starts_with("clip:") => engine::AudioWhat::Clip(w[5..].parse()?),
+            _ => engine::AudioWhat::All,
+        };
+        let original = args.get(5).map(|s| s == "original").unwrap_or(false);
+        let out = std::path::Path::new(&args[3]);
+        let out = if out.is_absolute() { out.to_path_buf() } else { std::env::current_dir()?.join(out) };
+        let t0 = std::time::Instant::now();
+        let job = engine::AudioExportJob::start(&p, what, original, &out.to_string_lossy())?;
+        match job.wait() {
+            Ok(()) => println!("fertig in {:.1} s: {} ({:.1} s Ton, beginnt bei {:.2} s)", t0.elapsed().as_secs_f64(), out.display(), job.duration, job.offset),
+            Err(e) => anyhow::bail!("Ton-Export fehlgeschlagen: {e}"),
+        }
+        return Ok(());
+    }
     if args.len() >= 3 && args[1] == "--test-ton" {
         // ws-video --test-ton projekt.wsvideo [rauschen|alles|aus]: Ton aller Clips messen, Bearbeitung setzen, speichern
         let path = std::path::Path::new(&args[2]);
@@ -319,7 +343,7 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--kuerzel-einrichten") { std::process::exit(kuerzel::setup()); }
     if args.iter().any(|a| a == "--kuerzel-entfernen") { std::process::exit(kuerzel::remove()); }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
+        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
         return Ok(());
     }
     gtk::init()?;

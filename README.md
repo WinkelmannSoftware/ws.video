@@ -67,6 +67,15 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Ton: weniger Rauschen, Ton als Datei und Audacity ab 0.24.0
+
+- **Rauschen in den Pausen:** „Rauschen entfernen“ senkt jetzt die Pausen zwischen den Sätzen von selbst mit ab. Dort blieb bisher ein Restrauschen, das man ohne Sprache deutlich hörte. Der Regler „Pausen“ verstärkt das noch. Die Rauschminderung reicht jetzt bis 38 dB statt 30 dB.
+- **Angleichen hebt Pausen nicht mehr an.** Die Anhebung von „Angleichen“ gilt nur noch für Sprache. Vorher wurde das Restrauschen zwischen den Sätzen mit lauter.
+- **Ton exportieren:** Pfeil neben „Exportieren“ › „Ton exportieren …“ oder Rechtsklick auf eine Spur (links im Spurkopf) oder einen Clip mit Ton. Wählbar: gesamter Ton, eine Spur oder ein Clip; „wie zu hören“ (mit Lautstärke und Tonbearbeitung) oder „Original“; WAV mit 24 Bit oder FLAC. Eine Spur beginnt in der Datei bei 0:00, ein Clip bei seinem Anfang.
+- **In Audacity bearbeiten** (Rechtsklick): WS.Video legt den Ton unter `ton/` im Projektordner ab und öffnet ihn in Audacity. Zurück geht es in Audacity mit „Datei › Exportieren › Als WAV exportieren“, Ordner `ton`, gleicher Name, überschreiben. WS.Video übernimmt den bearbeiteten Ton dann von selbst an dieselbe Stelle.
+- **Ton ersetzen …** (Rechtsklick): setzt eine beliebige Tondatei an die Stelle des Clips oder der Spur. Der neue Ton gilt so, wie er in der Datei ist (Lautstärke 100 %, ohne weitere Tonbearbeitung). Videos behalten ihr Bild und werden stumm, ihr neuer Ton liegt auf einer eigenen Spur darüber. Strg+Z macht alles rückgängig.
+- Ohne Oberfläche: `ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]`.
+
 ### Pfeile, Nummern und Texte nachbearbeiten ab 0.23.0
 
 - **Pfeil:** Anklicken (mit dem Pfeil- oder dem Auswählen-Werkzeug) zeigt drei Griffe. Anfang und Spitze (orange) lassen sich in jede Richtung ziehen: länger, kürzer, gedreht. Der Griff in der Mitte biegt den Pfeil, ganz gerade gezogen wird er wieder gerade. Landet ein Ende in einem Rahmen, einer Karte oder einem Text, rastet es an deren Rand ein und folgt ihr danach; außerhalb löst es sich.

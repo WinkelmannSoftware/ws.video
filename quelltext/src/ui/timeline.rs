@@ -1194,7 +1194,22 @@ pub fn setup(ed: &Rc<Editor>) {
         let weak = Rc::downgrade(ed);
         rclick.connect_pressed(move |_, _, x, y| {
             let Some(e) = weak.upgrade() else { return };
-            if y >= RULER_H || x < HEADER_W { return; }
+            if y >= RULER_H {
+                // Rechtsklick auf eine Spur (Kopf links) oder einen Clip mit Ton: Ton exportieren, bearbeiten, ersetzen
+                let g = Geo::of(&e);
+                let what = if x < HEADER_W {
+                    let st = e.st.borrow();
+                    g.track_at(y).and_then(|ti| st.project.tracks.get(ti)).filter(|t| st.project.clips.iter().any(|c| c.track == t.id && c.carries_audio())).map(|t| crate::engine::AudioWhat::Track(t.id))
+                } else {
+                    clip_at(&e, &g, x, y).map(|(id, _)| id).filter(|id| e.st.borrow().project.clip(*id).map(|c| c.carries_audio()).unwrap_or(false)).map(crate::engine::AudioWhat::Clip)
+                };
+                if let Some(w) = what {
+                    if let crate::engine::AudioWhat::Clip(id) = w { e.select(Some(id), false); }
+                    super::audioexport::context_menu(&e, w, x, y);
+                }
+                return;
+            }
+            if x < HEADER_W { return; }
             let g = Geo::of(&e);
             let (near, t) = { let st = e.st.borrow(); (st.project.mark_near(g.t(x), 6.0 / g.pps), snap_frame(g.t(x), st.project.fps)) };
             e.mark_menu(near, t, x, y);

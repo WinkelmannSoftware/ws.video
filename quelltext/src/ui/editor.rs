@@ -205,6 +205,22 @@ impl Editor {
         zoom.set_tooltip_text(Some("Größe der Vorschau (Strg+Mausrad)"));
         let b_export = super::icon_button("export", "Exportieren", "Fertiges Video speichern");
         b_export.add_css_class("ws-primary");
+        // Pfeil daneben: Video oder nur den Ton exportieren
+        let export_pop = gtk::Popover::new();
+        let export_menu = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        for m in ["margin-top", "margin-bottom", "margin-start", "margin-end"] { export_menu.set_property(m, 6); }
+        let menu_btn = |text: &str, tip: &str| { let b = gtk::Button::with_label(text); b.add_css_class("flat"); b.set_tooltip_text(Some(tip)); if let Some(l) = b.child().and_downcast::<gtk::Label>() { l.set_xalign(0.0); } b };
+        let b_exp_video = menu_btn("Video exportieren …", "Fertiges Video speichern (MP4 oder MKV)");
+        let b_exp_audio = menu_btn("Ton exportieren …", "Nur den Ton speichern (WAV oder FLAC): gesamten Ton, eine Spur oder einen Clip, zum Beispiel für Audacity");
+        export_menu.append(&b_exp_video);
+        export_menu.append(&b_exp_audio);
+        export_pop.set_child(Some(&export_menu));
+        let b_export_more = gtk::MenuButton::new();
+        b_export_more.set_popover(Some(&export_pop));
+        b_export_more.add_css_class("ws-primary");
+        b_export_more.set_tooltip_text(Some("Video oder nur den Ton exportieren"));
+        let export_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        export_group.add_css_class("linked");
         // nur bei Aufnahmen aus WS Remote (wsrec): Whiteboard als neue Version ins Paket schreiben
         let b_wb = super::icon_button("save", "Whiteboard-Version", "Whiteboard als neue Version im Aufnahme-Paket speichern (unter edits/). Das Original bleibt unverändert.");
         b_wb.set_visible(project.wsrec.is_some());
@@ -226,7 +242,9 @@ impl Editor {
         sp.set_hexpand(true);
         bar.append(&sp);
         bar.append(&b_wb);
-        bar.append(&b_export);
+        export_group.append(&b_export);
+        export_group.append(&b_export_more);
+        bar.append(&export_group);
         root.append(&bar);
 
         // ---- Hinweiszeile
@@ -767,6 +785,8 @@ impl Editor {
         on!(b_undo, e => e.undo());
         on!(b_redo, e => e.redo());
         on!(b_export, e => export::open(&e));
+        { let p = export_pop.clone(); on!(b_exp_video, e => { p.popdown(); export::open(&e); }); }
+        { let p = export_pop.clone(); on!(b_exp_audio, e => { p.popdown(); super::audioexport::open(&e, None); }); }
         on!(b_wb, e => e.save_whiteboard_version());
         on!(note_close, e => e.note_rev.set_reveal_child(false));
         on!(ed.play_btn, e => e.toggle_play());

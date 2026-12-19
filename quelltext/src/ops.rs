@@ -347,6 +347,44 @@ pub fn delete_clips(p: &mut Project, ids: &[u64], ripple: bool) {
     }
 }
 
+/// Ton eines Clips, einer Spur oder des ganzen Projekts durch eine Datei ersetzen (zum Beispiel nach dem
+/// Bearbeiten in Audacity). Die Datei beginnt bei `at` auf der Zeitleiste und gilt so, wie sie ist:
+/// Lautstärke 100 %, ohne Blenden und ohne Tonbearbeitung, denn die stecken schon darin.
+/// Reine Ton-Clips im Ziel fallen weg, Videos behalten ihr Bild und werden stumm.
+/// Liefert die Id des neuen Ton-Clips.
+pub fn replace_audio(p: &mut Project, what: engine::AudioWhat, m: &MediaItem, at: f64) -> Option<u64> {
+    use engine::AudioWhat;
+    let hit = |c: &Clip| c.carries_audio() && match what { AudioWhat::All => true, AudioWhat::Track(t) => c.track == t, AudioWhat::Clip(id) => c.id == id };
+    let targets: Vec<(u64, u64, bool, String)> = p.clips.iter().filter(|c| hit(c)).map(|c| (c.id, c.track, c.kind == Kind::Audio, c.name.clone())).collect();
+    if targets.is_empty() || m.duration <= 0.0 || !m.has_audio { return None; }
+    let only_audio = targets.iter().all(|t| t.2);
+    // Zielspur: dieselbe, wenn dort nur Ton lag, sonst eine neue Spur direkt darüber
+    let home = match what { AudioWhat::Track(t) => Some(t), AudioWhat::Clip(_) => Some(targets[0].1), AudioWhat::All => None };
+    let gone: Vec<u64> = targets.iter().filter(|t| t.2).map(|t| t.0).collect();
+    p.clips.retain(|c| !gone.contains(&c.id));
+    for c in p.clips.iter_mut() { if targets.iter().any(|t| t.0 == c.id) { c.muted = true; } }
+    let track = match home {
+        Some(t) if only_audio && p.track(t).map(|t| !t.locked).unwrap_or(false) => t,
+        _ => {
+            let base = home.and_then(|t| p.track(t).map(|t| t.name.clone())).unwrap_or_else(|| "Gesamtton".to_string());
+            let name = if home.is_some() { format!("{base} (Ton)") } else { base };
+            let id = p.new_id();
+            let at_i = home.and_then(|t| p.track_index(t)).map(|i| i + 1).unwrap_or(p.tracks.len());
+            p.tracks.insert(at_i.min(p.tracks.len()), Track { id, name, ..Default::default() });
+            id
+        }
+    };
+    add_media(p, m.clone());
+    let mut mi = m.clone();
+    mi.kind = Kind::Audio;
+    mi.has_video = false;
+    let id = clip_from_media(p, &mi, at, Some(track));
+    if let Some(c) = p.clip_mut(id) {
+        if let AudioWhat::Clip(_) = what { if targets.len() == 1 { c.name = format!("{} (bearbeitet)", targets[0].3.trim_end_matches(" (bearbeitet)")); } }
+    }
+    Some(id)
+}
+
 /// Neue Anmerkung an der Zeit `t` mittig einfügen.
 pub fn add_annotation(p: &mut Project, kind: Kind, shape: Shape, t: f64) -> u64 {
     let dur = 4.0;
@@ -917,4 +955,92 @@ pub fn resize_project(p: &mut Project, w: u32, h: u32) {
     }
     p.width = w;
     p.height = h;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::AudioWhat;
+
+    fn project() -> Project {
+        let mut p = Project::default();
+        p.tracks.clear();
+        p.clips.clear();
+        let screen = p.add_track("Bildschirm");
+        let mic = p.add_track("Mikrofon");
+        let v = MediaItem { path: "/x/video.mp4".into(), name: "Bildschirm".into(), kind: Kind::Video, duration: 10.0, width: 1280, height: 720, has_video: true, has_audio: true, ..Default::default() };
+        let a = MediaItem { path: "/x/mikrofon.wav".into(), name: "Mikrofon".into(), kind: Kind::Audio, duration: 12.0, has_audio: true, ..Default::default() };
+        clip_from_media(&mut p, &v, 0.0, Some(screen));
+        let c1 = clip_from_media(&mut p, &a, 0.0, Some(mic));
+        p.clip_mut(c1).unwrap().duration = 4.0;
+        let c2 = clip_from_media(&mut p, &a, 5.0, Some(mic));
+        let c = p.clip_mut(c2).unwrap();
+        c.duration = 6.0;
+        c.inpoint = 5.0;
+        c.volume = 0.7;
+        c.audio.denoise = 1.0;
+        p
+    }
+    fn edited(d: f64) -> MediaItem { MediaItem { path: "/x/ton/bearbeitet.wav".into(), name: "bearbeitet.wav".into(), kind: Kind::Audio, duration: d, has_audio: true, ..Default::default() } }
+
+    #[test]
+    fn replace_clip_audio_in_place() {
+        let mut p = project();
+        let mic = p.tracks[1].id;
+        let old = p.clips.iter().find(|c| c.start == 5.0).unwrap().id;
+        let id = replace_audio(&mut p, AudioWhat::Clip(old), &edited(6.0), 5.0).unwrap();
+        assert!(p.clip(old).is_none());
+        let c = p.clip(id).unwrap();
+        assert_eq!((c.track, c.start, c.duration, c.inpoint, c.volume), (mic, 5.0, 6.0, 0.0, 1.0));
+        assert_eq!(c.audio, AudioFx::default());
+        assert_eq!(c.name, "Mikrofon (bearbeitet)");
+        assert_eq!(p.clips.len(), 3);
+        assert_eq!(p.tracks.len(), 2);
+    }
+
+    #[test]
+    fn replace_video_audio_mutes_video() {
+        let mut p = project();
+        let v = p.clips.iter().find(|c| c.kind == Kind::Video).unwrap().id;
+        let id = replace_audio(&mut p, AudioWhat::Clip(v), &edited(10.0), 0.0).unwrap();
+        let vc = p.clip(v).unwrap();
+        assert!(vc.muted && vc.has_video, "Bild bleibt, Ton stumm");
+        let c = p.clip(id).unwrap();
+        assert_eq!(c.kind, Kind::Audio);
+        // neue Spur direkt über dem Bildschirm
+        assert_eq!(p.tracks.len(), 3);
+        assert_eq!(p.track_index(c.track), Some(1));
+        assert_eq!(p.track(c.track).unwrap().name, "Bildschirm (Ton)");
+    }
+
+    #[test]
+    fn replace_whole_track() {
+        let mut p = project();
+        let mic = p.tracks[1].id;
+        let id = replace_audio(&mut p, AudioWhat::Track(mic), &edited(11.0), 0.0).unwrap();
+        let on: Vec<&Clip> = p.clips.iter().filter(|c| c.track == mic).collect();
+        assert_eq!(on.len(), 1);
+        assert_eq!((on[0].id, on[0].start, on[0].duration), (id, 0.0, 11.0));
+        // kein Ton im Ziel: nichts ersetzt
+        let mut q = project();
+        let none = q.add_track("leer");
+        assert!(replace_audio(&mut q, AudioWhat::Track(none), &edited(3.0), 0.0).is_none());
+    }
+
+    #[test]
+    fn audio_project_selects_and_shifts() {
+        let p = project();
+        let mic = p.tracks[1].id;
+        let c2 = p.clips.iter().find(|c| c.start == 5.0).unwrap().id;
+        let (q, off) = engine::audio_project(&p, AudioWhat::Clip(c2), false).unwrap();
+        assert_eq!((q.clips.len(), off, q.clips[0].start, q.duration()), (1, 5.0, 0.0, 6.0));
+        assert_eq!(q.clips[0].volume, 0.7);
+        let (q, _) = engine::audio_project(&p, AudioWhat::Clip(c2), true).unwrap();
+        assert_eq!((q.clips[0].volume, q.clips[0].audio.denoise), (1.0, 0.0));
+        let (q, off) = engine::audio_project(&p, AudioWhat::Track(mic), false).unwrap();
+        assert_eq!((q.clips.len(), off, q.duration()), (2, 0.0, 11.0));
+        let (q, _) = engine::audio_project(&p, AudioWhat::All, false).unwrap();
+        assert_eq!(q.clips.len(), 3);
+        assert!(q.clips.iter().all(|c| !c.has_video));
+    }
 }

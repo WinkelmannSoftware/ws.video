@@ -36,7 +36,19 @@ pub fn open(ed: &Rc<Editor>) {
     root.set_margin_start(20);
     root.set_margin_end(20);
     dlg.set_child(Some(&root));
-    root.append(&label("Video exportieren", "ws-title"));
+    let head = hbox(8);
+    let title = label("Video exportieren", "ws-title");
+    title.set_hexpand(true);
+    head.append(&title);
+    let b_audio = gtk::Button::with_label("Nur den Ton exportieren …");
+    b_audio.add_css_class("flat");
+    b_audio.set_tooltip_text(Some("Nur den Ton speichern (WAV oder FLAC): gesamten Ton, eine Spur oder einen Clip"));
+    head.append(&b_audio);
+    root.append(&head);
+    {
+        let (w, d) = (Rc::downgrade(ed), dlg.clone());
+        b_audio.connect_clicked(move |_| { d.close(); if let Some(e) = w.upgrade() { super::audioexport::open(&e, None); } });
+    }
 
     let grid = gtk::Grid::builder().row_spacing(10).column_spacing(12).build();
     root.append(&grid);

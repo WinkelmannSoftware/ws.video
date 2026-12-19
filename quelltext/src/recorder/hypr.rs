@@ -45,6 +45,14 @@ pub fn monitor_workspaces() -> Vec<(String, i64, i64)> {
     )).collect()
 }
 
+/// Name der Arbeitsumgebung, die der Monitor gerade zeigt (wie `hyprctl monitors`)
+pub fn active_workspace(monitor: &str) -> Option<String> {
+    let s = request("j/monitors")?;
+    let v: serde_json::Value = serde_json::from_str(&s).ok()?;
+    v.as_array()?.iter().find(|m| m.get("name").and_then(|n| n.as_str()) == Some(monitor))
+        .and_then(|m| m.get("activeWorkspace")).and_then(|w| w.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string())
+}
+
 /// Titel des Fensters mit dem Fokus („Programm – Titel“)
 pub fn active_window() -> Option<String> {
     let s = request("j/activewindow")?;
@@ -115,7 +123,7 @@ pub fn workspace_capture_monitor(size: Option<(i32, i32)>, assigned: &[String], 
     pick_monitor_by_size(&monitors(), (w, h), assigned, own)
 }
 
-fn pick_monitor_by_size(mons: &[Monitor], size: (i32, i32), assigned: &[String], own: &str) -> Option<String> {
+pub fn pick_monitor_by_size(mons: &[Monitor], size: (i32, i32), assigned: &[String], own: &str) -> Option<String> {
     let fits: Vec<&Monitor> = mons.iter().filter(|m| m.pw as i32 == size.0 && m.ph as i32 == size.1).collect();
     fits.iter().find(|m| assigned.iter().any(|a| a == &m.name))
         .or_else(|| fits.iter().find(|m| m.name != own))

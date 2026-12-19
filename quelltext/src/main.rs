@@ -100,6 +100,20 @@ fn main() -> anyhow::Result<()> {
         p.save(path)?;
         return Ok(());
     }
+    if args.len() >= 3 && args[1] == "--test-arbeitsbereich" {
+        // Arbeitsbereich ohne Auswahlfenster beim Portal anfordern (Desktop ohne Zeichnungen) und wieder schließen
+        let ws = args[2].clone();
+        let ctx = gtk::glib::MainContext::default();
+        let out = ctx.block_on(async move {
+            let src = recorder::portal::ScreenSource::open_workspace(&ws, false).await?;
+            let fd = src.fd().await;
+            println!("Knoten {} Größe {:?} Lage {:?} virtuell {} PipeWire {}", src.node, src.size, src.position, src.virtual_source, if fd.is_ok() { "ok".to_string() } else { format!("{:?}", fd.err()) });
+            src.close().await;
+            anyhow::Ok(())
+        });
+        if let Err(e) = out { println!("Fehler: {e}"); std::process::exit(1); }
+        return Ok(());
+    }
     if args.len() >= 3 && args[1] == "--test-load" {
         // Zeitmessung: wie lange braucht GES, um Dateien zu laden?
         use ges::prelude::*;

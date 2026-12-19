@@ -69,7 +69,8 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 
 ### Desktop aufnehmen ohne die Zeichnungen ab 0.22.1
 
-- Mit Hyprland ab 0.57 und xdg-desktop-portal-hyprland ab 1.5 beim Aufnahmestart im Auswahlfenster den Reiter **„Workspaces“** wählen und den Arbeitsbereich anklicken. Gefilmt wird der ganze Desktop mit Fenstern und Leiste, die Zeichenebene und die Werkzeugleiste lässt Hyprland dabei ganz weg.
+- Ab 0.22.2 macht WS.Video das selbst: Ist „Whiteboard“ angehakt, nimmt es den Desktop des gewählten Monitors als Arbeitsbereich auf, ohne Auswahlfenster (Hyprland ab 0.57, xdg-desktop-portal-hyprland ab 1.5). Gefilmt wird der ganze Desktop mit Fenstern und Leiste, die Zeichenebene und die Werkzeugleiste lässt Hyprland dabei ganz weg. Wie das unter Windows gehen soll: [docs/zeichenebene-getrennt.md](docs/zeichenebene-getrennt.md).
+- Von Hand geht es auch: im Auswahlfenster des Systems den Reiter **„Workspaces“** wählen.
 - WS.Video erkennt diese Aufnahmeart (das Portal meldet eine „virtuelle“ Quelle in der Größe eines Monitors) und setzt nur zur Laufzeit eine Ebenenregel `no_screen_share` für die Ebene `ws-video-tafel-unsichtbar`; die Hyprland-Einstellungsdateien bleiben unberührt. Die Whiteboard-Spuren sind dann im Editor sichtbar und kommen erst beim Export ins Video.
 - Beim Reiter „Monitors“ bleibt es wie bisher: Die Zeichnungen sind im Video, die Whiteboard-Spur ist ausgeblendet („schon im Video“).
 

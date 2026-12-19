@@ -551,6 +551,8 @@ struct Board {
     sel: RefCell<Vec<String>>,
     /// mit einem Zeichenwerkzeug ein vorhandenes Element gegriffen (Ziehen verschiebt es)
     grab: Cell<bool>,
+    /// Zahl einer gewählten Nummer wird gerade getippt
+    relabel: RefCell<Option<Relabel>>,
     gesture: RefCell<Gesture>,
     guides: RefCell<Vec<[f64; 4]>>,
     rubber: RefCell<Option<[f64; 4]>>,
@@ -831,6 +833,71 @@ impl Board {
         }
     }
 
+    /// Gewählte Nummer: Ziffer tippen ändert ihre Zahl (mehrere Ziffern kurz nacheinander = mehrstellig)
+    fn relabel_digit(self: &Rc<Self>, id: &str, d: u32) {
+        let now = now_ms();
+        let cont = matches!(self.relabel.borrow().as_ref(), Some(x) if x.id == id && now - x.t < 1200 && x.buf.len() < 3);
+        if !cont {
+            self.relabel_finish();
+            let orig = self.get(id).map(|v| fs(&v, "label")).unwrap_or_default();
+            self.push_undo();
+            *self.relabel.borrow_mut() = Some(Relabel { id: id.to_string(), buf: String::new(), orig, t: now });
+        }
+        let label = {
+            let mut r = self.relabel.borrow_mut();
+            let Some(x) = r.as_mut() else { return };
+            if let Some(c) = char::from_digit(d, 10) { x.buf.push(c); }
+            x.t = now;
+            label_of(&x.buf)
+        };
+        let mut m = Map::new();
+        m.insert("label".into(), json!(label));
+        self.update(id, m);
+        // nach einer kurzen Pause abschließen (dann tauscht eine gleiche Nummer ihre Zahl)
+        let w = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1250), move || {
+            let Some(b) = w.upgrade() else { return };
+            let due = b.relabel.borrow().as_ref().map(|x| now_ms() - x.t >= 1200).unwrap_or(false);
+            if due { b.relabel_finish(); }
+        });
+    }
+    /// Getippte Zahl übernehmen: Gibt es die neue Zahl schon, bekommt diese Nummer die alte Zahl (Tausch)
+    fn relabel_finish(&self) {
+        let Some(x) = self.relabel.borrow_mut().take() else { return };
+        let label = label_of(&x.buf);
+        if label == x.orig { return; }
+        self.swap_number(&x.id, &label, &x.orig);
+    }
+    /// Zahl einer Nummer direkt setzen (Feld „Nummer“ bei gewählter Nummer)
+    fn relabel_to(&self, id: &str, label: &str) {
+        let orig = self.get(id).map(|v| fs(&v, "label")).unwrap_or_default();
+        if orig == label { return; }
+        self.push_undo();
+        let mut m = Map::new();
+        m.insert("label".into(), json!(label));
+        self.update(id, m);
+        self.swap_number(id, label, &orig);
+    }
+    fn swap_number(&self, id: &str, label: &str, orig: &str) {
+        let other = self.objects.borrow().iter().find(|o| o.0 != id && fs(&o.1, "type") == "marker" && fs(&o.1, "label") == label).map(|o| o.0.clone());
+        if let (Some(o), false) = (other, orig.is_empty()) {
+            let mut m = Map::new();
+            m.insert("label".into(), json!(orig));
+            self.update(&o, m);
+        }
+        // nächste Nummer: nach der höchsten (wenn nicht selbst gewählt)
+        if !self.number_manual.get() {
+            let max = self.objects.borrow().iter().filter(|o| fs(&o.1, "type") == "marker").filter_map(|o| fs(&o.1, "label").parse::<u32>().ok()).max().unwrap_or(0);
+            self.set_number(max + 1, false);
+        }
+    }
+    /// einzelne gewählte Nummer
+    fn selected_marker(&self) -> Option<String> {
+        let s = self.sel.borrow();
+        if s.len() != 1 { return None; }
+        self.get(&s[0]).filter(|v| fs(v, "type") == "marker").map(|_| s[0].clone())
+    }
+
     fn select_tool(&self, t: Tool) {
         if self.edit.borrow().is_some() { if let Some(b) = self.me.borrow().upgrade() { b.commit_edit(false); } }
         self.tool.set(t);
@@ -1072,6 +1139,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
         me: RefCell::new(std::rc::Weak::new()),
         sel: RefCell::new(Vec::new()),
         grab: Cell::new(false),
+        relabel: RefCell::new(None),
         gesture: RefCell::new(Gesture::None),
         guides: RefCell::new(Vec::new()),
         rubber: RefCell::new(None),
@@ -1278,7 +1346,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
     }
     // Nummer: nächste Nummer frei wählen (1 bis 20 als Knöpfe, mit Ziffern bis 10, danach zählt sie weiter)
     {
-        let pg = page("Nummer", "Nächste Nummer wählen. Danach zählt sie bei jedem Klick eins weiter, ohne Obergrenze. Tasten 1–9, 0 = 10.");
+        let pg = page("Nummer", "Nächste Nummer wählen. Danach zählt sie bei jedem Klick eins weiter, ohne Obergrenze. Tasten 1–9, 0 = 10. Ist eine Nummer gewählt (anklicken), bekommt sie die Zahl; hat eine andere schon diese Zahl, tauschen beide.");
         let grid = gtk::Grid::new();
         grid.set_row_spacing(4);
         grid.set_column_spacing(4);
@@ -1288,7 +1356,10 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             b.set_tooltip_text(Some(&format!("Als Nächstes {n}")));
             let bd = Rc::downgrade(&board);
             b.connect_clicked(move |_| {
-                if let Some(bd) = bd.upgrade() { bd.set_number(n, true); if bd.tool.get() != Tool::Number { bd.select_tool(Tool::Number); } else if !bd.drawing.get() { bd.set_drawing(true); } }
+                let Some(bd) = bd.upgrade() else { return };
+                // gewählte Nummer: ihre Zahl ändern
+                if let Some(id) = bd.selected_marker() { bd.relabel_finish(); bd.relabel_to(&id, &n.to_string()); bd.area.queue_draw(); return; }
+                bd.set_number(n, true); if bd.tool.get() != Tool::Number { bd.select_tool(Tool::Number); } else if !bd.drawing.get() { bd.set_drawing(true); }
             });
             grid.attach(&b, ((n - 1) % 5) as i32, ((n - 1) / 5) as i32, 1, 1);
             btns.push((n, b));
@@ -1463,6 +1534,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             let (v, _) = b.view();
             let (w, h) = (v[2].max(1.0), v[3].max(1.0));
             let p = ((x - v[0]) / w, (y - v[1]) / h);
+            b.relabel_finish();
             ds.set(p);
             dp.borrow_mut().clear();
             dp.borrow_mut().push(p);
@@ -1660,6 +1732,11 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             let nudge = match key { gdk::Key::Left => Some((-step, 0.0)), gdk::Key::Right => Some((step, 0.0)), gdk::Key::Up => Some((0.0, -step)), gdk::Key::Down => Some((0.0, step)), _ => None };
             if let Some((x, y)) = nudge { if !b.sel.borrow().is_empty() { b.nudge_sel(x, y); return stop(&b); } }
             if ctrl { return glib::Propagation::Proceed; }
+            // gewählte Nummer: Ziffer ändert ihre Zahl (mit jedem Werkzeug)
+            if let (Some(d), Some(id)) = (key.to_unicode().and_then(|c| c.to_digit(10)), b.selected_marker()) {
+                b.relabel_digit(&id, d);
+                return stop(&b);
+            }
             // Nummer-Werkzeug: Ziffer wählt die nächste Nummer (0 = 10)
             if b.tool.get() == Tool::Number {
                 if let Some(d) = key.to_unicode().and_then(|c| c.to_digit(10)) {
@@ -1834,7 +1911,44 @@ enum Gesture {
     Move { orig: Vec<(String, Value)>, sel: Vec<String> },
     /// Griff `handle` (0..8: oben links, oben, oben rechts, rechts, unten rechts, unten, unten links, links)
     Resize { id: String, handle: usize, orig: [f64; 4] },
+    /// Pfeil oder Linie: Anfang (0), Spitze (1) oder Biegung (2) ziehen
+    ArrowPoint { id: String, which: usize, orig: Value },
+    /// Größe von Text, Nummer oder Symbol über den Griff unten rechts; Bezugspunkt und Abstand beim Greifen (Pixel)
+    Scale { id: String, orig: Value, anchor: (f64, f64), d0: f64 },
     Rubber { a: (f64, f64) },
+}
+
+/// Getippte Zahl für eine gewählte Nummer: Element, Ziffern, Zahl vorher, Zeit der letzten Ziffer (ms)
+struct Relabel { id: String, buf: String, orig: String, t: i64 }
+
+/// Getippte Ziffern als Zahl (führende Nullen weg, „0“ allein = 10)
+fn label_of(buf: &str) -> String {
+    let t = buf.trim_start_matches('0');
+    if t.is_empty() { "10".into() } else { t.to_string() }
+}
+
+/// Griff einer einzelnen Auswahl
+enum HandleHit { Rect(usize), Arrow(usize), Scale }
+
+/// Griffe eines Pfeils oder einer Linie (0..1): Anfang, Spitze, Biegung (Mitte der Kurve)
+fn arrow_handles(st: &Value, w: f64, h: f64) -> Option<[(f64, f64); 3]> {
+    let (a, b) = (f2(st, "from")?, f2(st, "to")?);
+    let (ax, ay, bx, by) = (a.0 * w, a.1 * h, b.0 * w, b.1 * h);
+    let len = (bx - ax).hypot(by - ay).max(1.0);
+    let (nx, ny) = (-(by - ay) / len, (bx - ax) / len);
+    let c = fnum(st, "curve", 0.0);
+    // quadratische Kurve: Mitte = halber Weg zum Kontrollpunkt
+    let (mx, my) = ((ax + bx) / 2.0 + nx * c * len / 2.0, (ay + by) / 2.0 + ny * c * len / 2.0);
+    Some([a, b, (mx / w, my / h)])
+}
+
+/// Größen-Griff (unten rechts) und Bezugspunkt (Text: oben links, sonst Mitte), beides 0..1
+fn scale_handle(st: &Value) -> Option<((f64, f64), (f64, f64))> {
+    let ty = fs(st, "type");
+    if !matches!(ty.as_str(), "text" | "marker" | "icon") { return None; }
+    let r = obj_bbox(st)?;
+    let anchor = if ty == "text" { (r[0], r[1]) } else { (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0) };
+    Some(((r[0] + r[2], r[1] + r[3]), anchor))
 }
 
 /// Fangweite der Hilfslinien und Raster in Pixeln
@@ -2096,34 +2210,46 @@ impl Board {
     // ---- Geste des Auswahl-Werkzeugs
 
     /// Liegt der Punkt auf einem Griff der einzelnen Auswahl?
-    fn handle_at(&self, p: (f64, f64)) -> bool {
+    fn handle_at(&self, p: (f64, f64)) -> bool { self.handle_hit(p).is_some() }
+    /// Griff der einzelnen Auswahl unter dem Punkt
+    fn handle_hit(&self, p: (f64, f64)) -> Option<(String, HandleHit)> {
         let (w, h) = self.size();
-        let s = self.sel.borrow();
-        if s.len() != 1 { return false; }
-        let Some(st) = self.get(&s[0]) else { return false };
+        let id = { let s = self.sel.borrow(); if s.len() != 1 { return None; } s[0].clone() };
+        let st = self.get(&id)?;
         let ty = fs(&st, "type");
-        let Some(r) = f4(&st, "rect") else { return false };
-        if !matches!(ty.as_str(), "rect" | "ellipse" | "card") { return false; }
-        handle_points(&r).iter().enumerate().any(|(i, hp)| (ty != "card" || i == 3 || i == 7) && ((hp.0 - p.0) * w).abs() <= HANDLE_PX + 2.0 && ((hp.1 - p.1) * h).abs() <= HANDLE_PX + 2.0)
+        let near = |q: (f64, f64), r: f64| ((q.0 - p.0) * w).abs() <= r && ((q.1 - p.1) * h).abs() <= r;
+        if matches!(ty.as_str(), "arrow" | "line") {
+            let hs = arrow_handles(&st, w, h)?;
+            // Enden zuerst (bei kurzen Pfeilen liegt die Mitte dicht daneben)
+            for i in [1usize, 0, 2] { if near(hs[i], HANDLE_PX + 3.0) { return Some((id, HandleHit::Arrow(i))); } }
+            return None;
+        }
+        if let Some((hp, _)) = scale_handle(&st) {
+            return if near(hp, HANDLE_PX + 3.0) { Some((id, HandleHit::Scale)) } else { None };
+        }
+        let r = f4(&st, "rect")?;
+        if !matches!(ty.as_str(), "rect" | "ellipse" | "card") { return None; }
+        handle_points(&r).iter().enumerate().find(|(i, hp)| (ty != "card" || *i == 3 || *i == 7) && near(**hp, HANDLE_PX + 2.0)).map(|(i, _)| (id, HandleHit::Rect(i)))
     }
     fn sel_begin(&self, p: (f64, f64), shift: bool) { self.sel_begin_on(p, shift, None) }
     /// wie `sel_begin`, aber mit vorgegebenem Element (Klick mit einem Zeichenwerkzeug)
     fn sel_begin_on(&self, p: (f64, f64), shift: bool, forced: Option<String>) {
         let (w, h) = self.size();
         // Griff der einzelnen Auswahl?
-        let single = { let s = self.sel.borrow(); if s.len() == 1 { Some(s[0].clone()) } else { None } };
-        if let Some(id) = single {
+        if let Some((id, hh)) = self.handle_hit(p) {
             if let Some(st) = self.get(&id) {
-                let ty = fs(&st, "type");
-                if let (true, Some(r)) = (matches!(ty.as_str(), "rect" | "ellipse" | "card"), f4(&st, "rect")) {
-                    for (i, hp) in handle_points(&r).iter().enumerate() {
-                        if ty == "card" && i != 3 && i != 7 { continue; }
-                        if ((hp.0 - p.0) * w).abs() <= HANDLE_PX + 2.0 && ((hp.1 - p.1) * h).abs() <= HANDLE_PX + 2.0 {
-                            self.push_undo();
-                            *self.gesture.borrow_mut() = Gesture::Resize { id, handle: i, orig: r };
-                            return;
-                        }
-                    }
+                let g = match hh {
+                    HandleHit::Rect(i) => f4(&st, "rect").map(|r| Gesture::Resize { id, handle: i, orig: r }),
+                    HandleHit::Arrow(i) => Some(Gesture::ArrowPoint { id, which: i, orig: st.clone() }),
+                    HandleHit::Scale => scale_handle(&st).map(|(hp, a)| {
+                        let anchor = (a.0 * w, a.1 * h);
+                        Gesture::Scale { id, orig: st.clone(), anchor, d0: (hp.0 * w - anchor.0).hypot(hp.1 * h - anchor.1).max(4.0) }
+                    }),
+                };
+                if let Some(g) = g {
+                    self.push_undo();
+                    *self.gesture.borrow_mut() = g;
+                    return;
                 }
             }
         }
@@ -2232,6 +2358,68 @@ impl Board {
                     *self.gesture.borrow_mut() = g;
                 }
             }
+            Gesture::ArrowPoint { id, which, orig } => {
+                let mut m = Map::new();
+                if *which == 2 {
+                    // Biegung: Abstand der Maus von der geraden Verbindung, wie beim Zeichnen gemessen
+                    if let (Some(a), Some(b)) = (f2(orig, "from"), f2(orig, "to")) {
+                        let (ax, ay, bx, by) = (a.0 * w, a.1 * h, b.0 * w, b.1 * h);
+                        let len = (bx - ax).hypot(by - ay).max(1.0);
+                        let (nx, ny) = (-(by - ay) / len, (bx - ax) / len);
+                        let d = (p.0 * w - (ax + bx) / 2.0) * nx + (p.1 * h - (ay + by) / 2.0) * ny;
+                        let mut c = (2.0 * d / len).clamp(-1.2, 1.2);
+                        if c.abs() < 0.03 { c = 0.0; }
+                        m.insert("curve".into(), json!((c * 1000.0).round() / 1000.0));
+                    }
+                } else {
+                    let key = if *which == 0 { "from" } else { "to" };
+                    let idk = if *which == 0 { "from_id" } else { "to_id" };
+                    let mut q = (p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0));
+                    if done {
+                        // Ende in einer Form: an ihrem Rand einrasten und ihr folgen, sonst lösen
+                        let other = f2(orig, if *which == 0 { "to" } else { "from" }).unwrap_or(q);
+                        let other_id = fs(orig, if *which == 0 { "to_id" } else { "from_id" });
+                        let shape = self.objects.borrow().iter().rev()
+                            .filter(|o| o.0 != *id && o.0 != other_id && matches!(fs(&o.1, "type").as_str(), "rect" | "ellipse" | "card" | "text" | "marker" | "icon"))
+                            .find(|o| obj_bbox(&o.1).map(|r| q.0 >= r[0] && q.0 <= r[0] + r[2] && q.1 >= r[1] && q.1 <= r[1] + r[3]).unwrap_or(false))
+                            .map(|o| (o.0.clone(), o.1.clone()));
+                        match shape {
+                            Some((sid, sst)) => {
+                                if let Some(bp) = border_point(&sst, other) { q = bp; }
+                                m.insert(idk.into(), json!(sid));
+                            }
+                            None => { if !fs(orig, idk).is_empty() { m.insert(idk.into(), json!("")); } }
+                        }
+                    }
+                    m.insert(key.into(), json!([r5(q.0), r5(q.1)]));
+                }
+                if done {
+                    self.update(id, m);
+                } else {
+                    {
+                        let mut objs = self.objects.borrow_mut();
+                        if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { if let Some(mm) = o.1.as_object_mut() { for (k, v) in m { mm.insert(k, v); } } }
+                    }
+                    *self.gesture.borrow_mut() = g;
+                }
+            }
+            Gesture::Scale { id, orig, anchor, d0 } => {
+                let ty = fs(orig, "type");
+                let base = fnum(orig, "size", match ty.as_str() { "text" => 0.03, "icon" => 0.07, _ => 0.045 });
+                let f = (p.0 * w - anchor.0).hypot(p.1 * h - anchor.1) / d0;
+                let size = (base * f).clamp(0.012, 0.35);
+                let mut m = Map::new();
+                m.insert("size".into(), json!((size * 10000.0).round() / 10000.0));
+                if done {
+                    self.update(id, m);
+                } else {
+                    {
+                        let mut objs = self.objects.borrow_mut();
+                        if let Some(o) = objs.iter_mut().find(|o| &o.0 == id) { if let Some(mm) = o.1.as_object_mut() { for (k, v) in m { mm.insert(k, v); } } }
+                    }
+                    *self.gesture.borrow_mut() = g;
+                }
+            }
             Gesture::Rubber { a } => {
                 let rr = [a.0.min(p.0), a.1.min(p.1), (a.0 - p.0).abs(), (a.1 - p.1).abs()];
                 if done {
@@ -2308,13 +2496,62 @@ impl Board {
             let Some(st) = self.get(id) else { continue };
             let Some(r) = obj_bbox(&st) else { continue };
             let (x, y, rw, rh) = (r[0] * w - 4.0, r[1] * h - 4.0, r[2] * w + 8.0, r[3] * h + 8.0);
+            let ty = fs(&st, "type");
+            let line = matches!(ty.as_str(), "arrow" | "line");
+            if sel.len() == 1 && line {
+                // Pfeil: runde Griffe an Anfang und Spitze, offener Griff in der Mitte für die Biegung
+                if let Some(hs) = arrow_handles(&st, w, h) {
+                    for (i, hp) in hs.iter().enumerate() {
+                        let (hx, hy) = (hp.0 * w, hp.1 * h);
+                        cr.arc(hx, hy, if i == 2 { HANDLE_PX / 2.0 + 1.5 } else { HANDLE_PX / 2.0 + 2.5 }, 0.0, std::f64::consts::TAU);
+                        if i == 2 {
+                            cr.set_source_rgba(0.016, 0.075, 0.094, 0.6);
+                            let _ = cr.fill_preserve();
+                            cr.set_source_rgb(green.0, green.1, green.2);
+                        } else {
+                            cr.set_source_rgb(0.016, 0.075, 0.094);
+                            let _ = cr.fill_preserve();
+                            if i == 1 { cr.set_source_rgb(orange.0, orange.1, orange.2); } else { cr.set_source_rgb(green.0, green.1, green.2); }
+                        }
+                        cr.set_line_width(2.0);
+                        let _ = cr.stroke();
+                    }
+                    cr.set_line_width(1.5);
+                }
+                continue;
+            }
             cr.set_source_rgba(green.0, green.1, green.2, 0.95);
             cr.set_dash(&[6.0, 4.0], 0.0);
             cr.rectangle(x, y, rw, rh);
             let _ = cr.stroke();
             cr.set_dash(&[], 0.0);
             if sel.len() == 1 {
-                let ty = fs(&st, "type");
+                if let Some((hp, _)) = scale_handle(&st) {
+                    let (hx, hy) = (hp.0 * w + 4.0, hp.1 * h + 4.0);
+                    cr.rectangle(hx - HANDLE_PX / 2.0 - 1.0, hy - HANDLE_PX / 2.0 - 1.0, HANDLE_PX + 2.0, HANDLE_PX + 2.0);
+                    cr.set_source_rgb(0.016, 0.075, 0.094);
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgb(green.0, green.1, green.2);
+                    let _ = cr.stroke();
+                }
+                if ty == "marker" {
+                    // Hinweis unter der gewählten Nummer
+                    let t = "Ziffer tippen = Zahl ändern";
+                    let fsz = 12.0;
+                    let layout = pangocairo::functions::create_layout(cr);
+                    let mut fd = gtk::pango::FontDescription::from_string("Sans");
+                    fd.set_absolute_size(fsz * gtk::pango::SCALE as f64);
+                    layout.set_font_description(Some(&fd));
+                    layout.set_text(t);
+                    let (tw, th) = layout.pixel_size();
+                    let (bx, by) = (x + rw / 2.0 - tw as f64 / 2.0 - 6.0, y + rh + 6.0);
+                    crate::ui::rounded_rect(cr, bx, by, tw as f64 + 12.0, th as f64 + 6.0, 5.0);
+                    cr.set_source_rgba(0.016, 0.075, 0.094, 0.92);
+                    let _ = cr.fill();
+                    cr.move_to(bx + 6.0, by + 3.0);
+                    cr.set_source_rgb(green.0, green.1, green.2);
+                    pangocairo::functions::show_layout(cr, &layout);
+                }
                 if let (true, Some(rr)) = (matches!(ty.as_str(), "rect" | "ellipse" | "card"), f4(&st, "rect")) {
                     for (i, hp) in handle_points(&rr).iter().enumerate() {
                         if ty == "card" && i != 3 && i != 7 { continue; }

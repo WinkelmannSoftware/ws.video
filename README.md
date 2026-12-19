@@ -67,6 +67,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Pfeile, Nummern und Texte nachbearbeiten ab 0.23.0
+
+- **Pfeil:** Anklicken (mit dem Pfeil- oder dem Auswählen-Werkzeug) zeigt drei Griffe. Anfang und Spitze (orange) lassen sich in jede Richtung ziehen: länger, kürzer, gedreht. Der Griff in der Mitte biegt den Pfeil, ganz gerade gezogen wird er wieder gerade. Landet ein Ende in einem Rahmen, einer Karte oder einem Text, rastet es an deren Rand ein und folgt ihr danach; außerhalb löst es sich.
+- **Nummer:** Anklicken und eine Ziffer tippen ändert die Zahl (mehrstellig: Ziffern kurz nacheinander). Gibt es die neue Zahl schon, bekommt diese Nummer die alte Zahl: Aus 1, 2, 3 wird mit „2 → 3“ also 1, 3, 2. Mit dem Feld „Nummer“ geht es auch: Nummer anklicken, dann die Zahl im Feld wählen.
+- **Größe:** Text, Nummer und Symbol haben unten rechts einen Griff für die Größe.
+- Das gilt bei der Aufnahme und im Editor („Whiteboard bearbeiten“), Rückgängig nimmt jede Änderung zurück.
+
 ### Vorhandene Elemente korrigieren ab 0.22.6
 
 - Klick mit einem Werkzeug auf ein **vorhandenes** Element nimmt dieses Element, statt ein neues darüber anzulegen. Das gilt für Pfeil, Rahmen, Kreis, Nummer, Symbol und Text, bei der Aufnahme und im Editor. Ziehen verschiebt das Element, bei Rahmen und Kreisen ändern die Griffe die Größe, Entf löscht es.

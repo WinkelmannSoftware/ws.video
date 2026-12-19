@@ -103,6 +103,10 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.25.1
+
+- Die Texterkennung nutzt höchstens die Hälfte der Prozessorkerne (etwa 50 % Last) und läuft mit niedrigerer Priorität, damit der Rechner bedienbar bleibt. Anders einstellen: `WS_WHISPER_THREADS=4 ws-video`.
+
 ## Neu in 0.25.0: Sprache erkennen, Untertitel, Anleitung mit Text
 
 Links das Mikrofon-Symbol „Sprache und Untertitel“:

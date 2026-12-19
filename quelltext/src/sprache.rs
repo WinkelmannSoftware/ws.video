@@ -228,6 +228,14 @@ fn is_hallucination(text: &str) -> bool {
         || t.contains("copyright") || t.starts_with("swr ") || t == "vielen dank." || t == "tschüss." || t == "..."
 }
 
+/// Höchstens die Hälfte der Prozessorkerne (etwa 50 % Last), damit der Rechner bedienbar bleibt.
+/// `WS_WHISPER_THREADS` setzt die Zahl von Hand.
+pub fn threads() -> usize {
+    if let Some(n) = std::env::var("WS_WHISPER_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) { return n; }
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    (cores / 2).max(1)
+}
+
 extern "C" fn abort_cb(data: *mut std::ffi::c_void) -> bool {
     if data.is_null() { return false; }
     // SAFETY: zeigt auf das AtomicBool im Arc, den `transcribe` bis zum Ende festhält
@@ -246,8 +254,11 @@ pub fn transcribe(model: &Path, pcm: &[f32], prompt: &str, progress: impl FnMut(
     let ctx = WhisperContext::new_with_params(model, cp).map_err(|e| format!("Das Modell lässt sich nicht laden: {e}"))?;
     let mut state = ctx.create_state().map_err(|e| e.to_string())?;
     let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 3, patience: -1.0 });
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
-    params.set_n_threads(threads as i32);
+    params.set_n_threads(threads() as i32);
+    // niedrigere Priorität: Die Erkennung nimmt sich nur, was sonst frei ist (gilt auch für die Rechen-Threads,
+    // die whisper.cpp von hier aus startet)
+    // SAFETY: setzt nur die Priorität dieses Threads
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10); }
     params.set_language(Some("de"));
     params.set_translate(false);
     params.set_token_timestamps(true);

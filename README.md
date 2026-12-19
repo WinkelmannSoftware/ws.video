@@ -67,6 +67,12 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Nummern frei wählen ab 0.22.4
+
+- Das Werkzeug **Nummer** (N) öffnet neben der Leiste ein Feld mit den Nummern 1 bis 20. Die gewählte Nummer kommt als Nächstes, danach zählt sie bei jedem Klick eins weiter, ohne Obergrenze. Mit den Ziffertasten geht es auch (1–9, 0 = 10).
+- Im Editor zählen neue Nummern im ganzen Abschnitt weiter, auch wenn am Abspielkopf noch keine Nummer zu sehen ist (bisher fing es dann wieder bei 1 an).
+- Wie viele Elemente in einen Abschnitt passen: Es gibt keine feste Grenze. Gemessen: Der Export einer Minute mit 300 Elementen in einem Abschnitt dauert nur etwa 5 Sekunden länger als ohne. In der Zeitleiste bekommt jedes gleichzeitig sichtbare Element eine eigene Zeile; die Spur lässt sich mit dem Dreieck zuklappen. Übersichtlich bleibt es bis etwa 20 bis 30 gleichzeitig sichtbare Elemente, danach lohnt „Neuer Abschnitt“.
+
 ### Desktop aufnehmen ohne die Zeichnungen ab 0.22.1
 
 - Ab 0.22.2 macht WS.Video das selbst: Ist „Whiteboard“ angehakt, nimmt es den Desktop des gewählten Monitors als Arbeitsbereich auf, ohne Auswahlfenster (Hyprland ab 0.57, xdg-desktop-portal-hyprland ab 1.5). Gefilmt wird der ganze Desktop mit Fenstern und Leiste, die Zeichenebene und die Werkzeugleiste lässt Hyprland dabei ganz weg. Wie das unter Windows gehen soll: [docs/zeichenebene-getrennt.md](docs/zeichenebene-getrennt.md).

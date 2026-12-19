@@ -379,7 +379,10 @@ fn draw_object_inner(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
             cr.set_line_width((d * 0.06).max(1.5));
             let _ = cr.stroke();
-            text_at(cr, &fs(st, "label"), p.0 * w, p.1 * h, d * 0.55, (1.0, 1.0, 1.0, 1.0), true);
+            // zwei- und dreistellige Nummern etwas kleiner, damit sie im Kreis bleiben
+            let label = fs(st, "label");
+            let k = match label.chars().count() { 0 | 1 => 0.55, 2 => 0.47, _ => 0.36 };
+            text_at(cr, &label, p.0 * w, p.1 * h, d * k, (1.0, 1.0, 1.0, 1.0), true);
         }
         "card" => {
             let Some(r) = f4(st, "rect") else { return };
@@ -504,6 +507,10 @@ struct Board {
     last_click: Cell<(i64, f64, f64)>,
     /// Nummer des laufenden Abschnitts
     section: Cell<u32>,
+    /// nächste Nummer selbst gewählt (dann zählt sie von dort weiter, ohne dass der Editor sie neu bestimmt)
+    number_manual: Cell<bool>,
+    /// Knöpfe 1 bis 20 im Feld „Nummer“
+    num_btns: RefCell<Vec<(u32, gtk::Button)>>,
     /// Verweis auf sich selbst (für Aufrufe, die ein Rc brauchen)
     me: RefCell<std::rc::Weak<Board>>,
     /// Auswahl-Werkzeug
@@ -696,7 +703,8 @@ impl Board {
         self.push_undo();
         self.sel.borrow_mut().clear();
         self.objects.borrow_mut().clear();
-        self.number.set(1);
+        self.number_manual.set(false);
+        self.set_number(1, false);
         let mut line = json!({"op": "clear"});
         if !self.monitor().is_empty() { line["monitor"] = json!(self.monitor()); }
         emit(&line);
@@ -729,6 +737,19 @@ impl Board {
             if let Some(f) = self.on_exit.borrow().clone() { glib::idle_add_local_once(move || f()); }
         }
         self.area.queue_draw();
+    }
+
+    /// Nächste Nummer setzen; `manual` = vom Benutzer gewählt (Feld „Nummer“ oder Zifferntaste)
+    fn set_number(&self, n: u32, manual: bool) {
+        let n = n.clamp(1, 999);
+        self.number.set(n);
+        if manual { self.number_manual.set(true); }
+        for (k, b) in self.num_btns.borrow().iter() {
+            if *k == n { b.add_css_class("wb-cur"); } else { b.remove_css_class("wb-cur"); }
+        }
+        if let Some((_, b)) = self.tool_btns.borrow().iter().find(|x| x.0 == Tool::Number) {
+            b.set_tooltip_text(Some(&format!("Nummer, als Nächstes {n} (N; Ziffern 1–9, 0 = 10 wählen die nächste)")));
+        }
     }
 
     fn select_tool(&self, t: Tool) {
@@ -834,6 +855,7 @@ fn install_css(overlay: bool) {
         .wb-panelbox .wb-dim { color: rgba(245,248,250,0.65); }
         .wb-panelbox button { background: rgba(255,255,255,0.06); color: #f5f8fa; border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; box-shadow: none; }
         .wb-panelbox button:hover { background: rgba(0,230,118,0.16); }
+        .wb-panelbox button.wb-cur { background: #00e676; color: #041318; font-weight: 700; border-color: #00e676; }
         .wb-panelbox button.flat { background: transparent; border: none; color: #f5f8fa; min-width: 22px; padding: 0 4px; }
         .wb-panelbox button.flat:disabled { color: rgba(245,248,250,0.18); }
         .wb-panelbox checkbutton { color: #f5f8fa; }
@@ -966,6 +988,8 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
         drop_hint: RefCell::new(None),
         last_click: Cell::new((0, 0.0, 0.0)),
         section: Cell::new(1),
+        number_manual: Cell::new(false),
+        num_btns: RefCell::new(Vec::new()),
         me: RefCell::new(std::rc::Weak::new()),
         sel: RefCell::new(Vec::new()),
         gesture: RefCell::new(Gesture::None),
@@ -1172,6 +1196,28 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
         pg.append(&grid);
         fly_stack.add_named(&pg, Some("symbole"));
     }
+    // Nummer: nächste Nummer frei wählen (1 bis 20 als Knöpfe, mit Ziffern bis 10, danach zählt sie weiter)
+    {
+        let pg = page("Nummer", "Nächste Nummer wählen. Danach zählt sie bei jedem Klick eins weiter, ohne Obergrenze. Tasten 1–9, 0 = 10.");
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(4);
+        grid.set_column_spacing(4);
+        let mut btns = Vec::new();
+        for n in 1..=20u32 {
+            let b = gtk::Button::with_label(&n.to_string());
+            b.set_tooltip_text(Some(&format!("Als Nächstes {n}")));
+            let bd = Rc::downgrade(&board);
+            b.connect_clicked(move |_| {
+                if let Some(bd) = bd.upgrade() { bd.set_number(n, true); if bd.tool.get() != Tool::Number { bd.select_tool(Tool::Number); } else if !bd.drawing.get() { bd.set_drawing(true); } }
+            });
+            grid.attach(&b, ((n - 1) % 5) as i32, ((n - 1) / 5) as i32, 1, 1);
+            btns.push((n, b));
+        }
+        *board.num_btns.borrow_mut() = btns;
+        pg.append(&grid);
+        fly_stack.add_named(&pg, Some("nummer"));
+        board.set_number(board.number.get(), false);
+    }
     // Bausteine der Projektkarte
     {
         let pg = page("Bausteine", "In eine Karte ziehen (die grüne Linie zeigt die Stelle) oder auf die freie Fläche. Klick: in die gewählte Karte. In der Karte: Doppelklick bearbeitet eine Zeile, Klick aufs Kästchen hakt ab.");
@@ -1209,9 +1255,10 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             match t {
                 Tool::Symbol => of("symbole", false),
                 Tool::Marker => of("stift", false),
+                Tool::Number => of("nummer", false),
                 _ => {
                     let page = st.visible_child_name().map(|n| n.to_string()).unwrap_or_default();
-                    if rev.reveals_child() && (page == "symbole" || page == "stift") { of("", false); }
+                    if rev.reveals_child() && (page == "symbole" || page == "stift" || page == "nummer") { of("", false); }
                 }
             }
         });
@@ -1372,7 +1419,7 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
                 }
                 Tool::Number => {
                     let n = b.number.get();
-                    b.number.set(n + 1);
+                    b.set_number(n + 1, false);
                     let mut m = Map::new();
                     m.insert("type".into(), json!("marker"));
                     m.insert("pos".into(), json!([r5(p.0), r5(p.1)]));
@@ -1510,6 +1557,13 @@ fn build(opts: Opts, host: Option<(gtk::Window, gtk::Window)>) -> Rc<Board> {
             let nudge = match key { gdk::Key::Left => Some((-step, 0.0)), gdk::Key::Right => Some((step, 0.0)), gdk::Key::Up => Some((0.0, -step)), gdk::Key::Down => Some((0.0, step)), _ => None };
             if let Some((x, y)) = nudge { if !b.sel.borrow().is_empty() { b.nudge_sel(x, y); return stop(&b); } }
             if ctrl { return glib::Propagation::Proceed; }
+            // Nummer-Werkzeug: Ziffer wählt die nächste Nummer (0 = 10)
+            if b.tool.get() == Tool::Number {
+                if let Some(d) = key.to_unicode().and_then(|c| c.to_digit(10)) {
+                    b.set_number(if d == 0 { 10 } else { d }, true);
+                    return stop(&b);
+                }
+            }
             if let Some(c) = key.to_unicode() {
                 let c = c.to_ascii_uppercase().to_string();
                 if let Some((t, ..)) = Tool::ALL.iter().find(|x| x.3 == c) { b.select_tool(*t); return glib::Propagation::Stop; }
@@ -2811,6 +2865,11 @@ impl Tafel {
     pub fn focus(&self) { self.board.area.grab_focus(); }
     /// Gerade getippt oder eine Karte in Bearbeitung?
     pub fn editing(&self) -> bool { self.board.edit.borrow().is_some() }
+    /// Nummern im ganzen Abschnitt weiterzählen (höchste vorhandene Nummer), solange keine selbst gewählt ist
+    pub fn continue_numbers(&self, highest: u32) {
+        let b = &self.board;
+        if !b.number_manual.get() { b.set_number(b.number.get().max(highest + 1), false); }
+    }
     /// Sichtbare Elemente neu setzen (anderer Zeitpunkt, Änderung von außen)
     pub fn set_objects(&self, objects: Vec<(String, Value)>) {
         let b = &self.board;
@@ -2825,7 +2884,7 @@ impl Tafel {
             if fs(st, "type") == "marker" { if let Ok(n) = fs(st, "label").parse::<u32>() { num = num.max(n + 1); } }
         }
         b.next.set(next);
-        b.number.set(num);
+        if !b.number_manual.get() { b.set_number(num, false); }
         let ids: Vec<String> = objects.iter().map(|o| o.0.clone()).collect();
         b.sel.borrow_mut().retain(|i| ids.contains(i));
         *b.objects.borrow_mut() = objects;

@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "ws-video"
-version = "0.22.3"
+version = "0.22.4"
 dependencies = [
  "anyhow",
  "ashpd",

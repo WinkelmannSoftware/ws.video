@@ -78,6 +78,7 @@ pub fn enter(ed: &Rc<Editor>, clip: u64, select: Option<String>) {
     };
     let objects = visible(ed, clip);
     let tafel = crate::whiteboard::Tafel::new(opts, objects, view, sink, on_exit, undo);
+    tafel.continue_numbers(highest_number(ed, clip));
     ed.canvas_overlay.add_overlay(&tafel.area());
     ed.canvas_overlay.add_overlay(&tafel.bar());
     if let Some(i) = select { tafel.select(vec![i]); }
@@ -116,6 +117,15 @@ fn refresh_preview(ed: &Editor) {
     ed.timeline.queue_draw();
 }
 
+/// Höchste Nummer im ganzen Abschnitt (auch vor oder nach dem Abspielkopf), damit neue Nummern weiterzählen
+fn highest_number(ed: &Editor, clip: u64) -> u32 {
+    let st = ed.st.borrow();
+    st.project.clip(clip).map(|c| c.board.iter()
+        .filter(|i| i.state.get("type").and_then(|t| t.as_str()) == Some("marker"))
+        .filter_map(|i| i.state.get("label").and_then(|l| l.as_str()).and_then(|l| l.trim().parse::<u32>().ok()))
+        .max().unwrap_or(0)).unwrap_or(0)
+}
+
 /// Elemente am Abspielkopf
 fn visible(ed: &Editor, clip: u64) -> Vec<(String, Value)> {
     let Some(t) = local_time(ed, clip) else { return Vec::new() };
@@ -130,7 +140,8 @@ pub fn reload(ed: &Editor) {
     let ok = ed.st.borrow().project.clip(clip).map(|c| c.kind == Kind::Board).unwrap_or(false);
     if !ok || local_time(ed, clip).is_none() { leave(ed); return; }
     let objs = visible(ed, clip);
-    if let Some(s) = ed.wb.borrow().as_ref() { s.tafel.set_objects(objs); }
+    let highest = highest_number(ed, clip);
+    if let Some(s) = ed.wb.borrow().as_ref() { s.tafel.set_objects(objs); s.tafel.continue_numbers(highest); }
 }
 
 /// Liste rechts hat ein Element gewählt

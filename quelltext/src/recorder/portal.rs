@@ -14,6 +14,8 @@ pub struct ScreenSource {
     pub restore_token: Option<String>,
     /// Ein Fenster statt eines ganzen Monitors wurde gewählt
     pub window: bool,
+    /// Quelle der Art „virtuell“: unter Hyprland ab 0.57 ein Arbeitsbereich (Reiter „Workspaces“) oder ein Bereich
+    pub virtual_source: bool,
 }
 
 impl ScreenSource {
@@ -49,6 +51,7 @@ impl ScreenSource {
             cursor_hidden: cursor_really_hidden,
             restore_token: response.restore_token().map(|s| s.to_string()),
             window: stream.source_type() == Some(SourceType::WINDOW),
+            virtual_source: stream.source_type() == Some(SourceType::VIRTUAL),
             proxy,
             session,
         })

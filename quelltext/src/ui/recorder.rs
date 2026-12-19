@@ -384,7 +384,7 @@ impl RecorderUi {
         // Whiteboard und Schritt-Anleitung
         let wbrow = hbox(16);
         let cb_wb = gtk::CheckButton::with_label("Whiteboard: während der Aufnahme auf dem Bildschirm zeichnen");
-        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Nimmst du ein Fenster auf (im Auswahlfenster der Reiter „Windows“), kommen die Zeichnungen als eigene Ebene in den Editor: Jedes Element erscheint zu seiner Zeit und lässt sich dort einzeln ändern, erst beim Export wird alles zusammengesetzt. Bei einer Aufnahme des ganzen Bildschirms sind sie unter Hyprland 0.56 fest im Video. „Neuer Abschnitt“ leert die Tafel und setzt im Editor eine Kapitelmarke. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
+        cb_wb.set_tooltip_text(Some("Zeigt eine schmale Werkzeugleiste (Zeiger, Pfeil, Rahmen, Nummern, SOP-Symbole, Text, Freihand). Wählst du beim Start im Auswahlfenster den Reiter „Workspaces“ (Hyprland ab 0.57: ganzer Desktop) oder „Windows“ (ein Fenster), werden die Zeichnungen nicht mitgefilmt und kommen als eigene Ebene in den Editor: Jedes Element erscheint zu seiner Zeit und lässt sich dort einzeln ändern, erst beim Export wird alles zusammengesetzt. Beim Reiter „Monitors“ sind sie fest im Video. „Neuer Abschnitt“ leert die Tafel und setzt im Editor eine Kapitelmarke. Zeichnen an/aus auch mit „ws-video --whiteboard“ (Tastenkürzel). Die Leiste erscheint nur auf den gefilmten Monitoren (oben unter „Das ist Monitor“ zuordnen); ohne Zuordnung auf allen außer dem, auf dem WS.Video läuft, höchstens zwei. Esc oder der Stift-Knopf schaltet das Zeichnen aus, dann ist der Bildschirm wieder normal bedienbar."));
         wbrow.append(&cb_wb);
         let dd_fade = gtk::DropDown::from_strings(&["Markierungen bleiben", "nach 3 s ausblenden", "nach 5 s ausblenden", "nach 10 s ausblenden"]);
         dd_fade.set_tooltip_text(Some("Ob Markierungen stehen bleiben, bis du sie löschst, oder nach einigen Sekunden von selbst verschwinden"));
@@ -1045,29 +1045,38 @@ impl RecorderUi {
                     // Fenster aufgenommen: Die Zeichenebene liegt auf seinem Monitor und ist nicht im Video
                     // (Hyprland filmt dann nur das Fenster). Lage merken, damit der Editor die Zeichnungen
                     // als eigene Ebene passend darüberlegt.
-                    let (is_window, size) = self.source.borrow().as_ref().map(|s| (s.window, s.size)).unwrap_or((false, None));
+                    let (is_window, is_virtual, size) = self.source.borrow().as_ref().map(|s| (s.window, s.virtual_source, s.size)).unwrap_or((false, false, None));
                     let win = if is_window { hypr::recorded_window(size) } else { None };
-                    let line = match &win {
-                        Some(w) => serde_json::json!({"t": 0, "op": "aufnahme", "art": "fenster", "monitor": w.monitor, "fenster": w.rect, "monitor_rect": w.monitor_rect}),
-                        None => serde_json::json!({"t": 0, "op": "aufnahme", "art": if is_window { "fenster-unbekannt" } else { "bildschirm" }}),
+                    // Arbeitsbereich aufgenommen (Hyprland ab 0.57, Reiter „Workspaces“): Ebenen mit der Regel
+                    // no_screen_share lässt Hyprland dabei ganz weg. Die Zeichenebene bekommt dafür einen eigenen Namen.
+                    let own = hypr::focused_monitor().unwrap_or_default();
+                    let assigned: Vec<String> = [&mon_names.0, &mon_names.1].iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
+                    let workspace = if is_virtual { hypr::workspace_capture_monitor(size, &assigned, &own) } else { None };
+                    let hidden = workspace.is_some() && crate::whiteboard::hide_from_workspace_capture();
+                    let line = match (&win, &workspace) {
+                        (Some(w), _) => serde_json::json!({"t": 0, "op": "aufnahme", "art": "fenster", "monitor": w.monitor, "fenster": w.rect, "monitor_rect": w.monitor_rect}),
+                        (None, Some(m)) if hidden => serde_json::json!({"t": 0, "op": "aufnahme", "art": "arbeitsbereich", "monitor": m}),
+                        _ => serde_json::json!({"t": 0, "op": "aufnahme", "art": if is_window { "fenster-unbekannt" } else { "bildschirm" }}),
                     };
                     let _ = std::fs::write(dir.join("whiteboard.v1.jsonl"), format!("{line}\n"));
                     // Zeichenebene nur auf den gefilmten Monitoren. Sind sie nicht zugeordnet,
                     // alle außer dem, auf dem WS.Video läuft (höchstens zwei)
                     let mut mons: Vec<String> = [&mon_names.0, &mon_names.1].iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
                     if let Some(w) = &win { mons = vec![w.monitor.clone()]; }
+                    if let Some(m) = workspace.as_ref().filter(|_| hidden) { mons = vec![m.clone()]; }
                     if mons.is_empty() {
-                        let own = hypr::focused_monitor().unwrap_or_default();
                         mons = self.mon_names.borrow().iter().filter(|n| **n != own).take(2).cloned().collect();
                         if mons.is_empty() { mons.push(own); }
                     }
                     mons.dedup();
-                    for (i, m) in mons.iter().enumerate() { self.start_whiteboard(&dir, m, if i == 0 { "" } else { "b" }); }
+                    for (i, m) in mons.iter().enumerate() { self.start_whiteboard(&dir, m, if i == 0 { "" } else { "b" }, hidden); }
                     if !self.wb.borrow().is_empty() {
                         let t = if is_window {
                             "Whiteboard bereit (Fenster-Aufnahme): Die Zeichnungen kommen als eigene Ebene in den Editor."
+                        } else if hidden {
+                            "Whiteboard bereit (Arbeitsbereich): Die Zeichnungen werden nicht mitgefilmt und kommen als eigene Ebene in den Editor."
                         } else {
-                            "Whiteboard bereit (ganzer Bildschirm): Die Zeichnungen sind im Video. Für eine eigene Ebene ein Fenster aufnehmen."
+                            "Whiteboard bereit (ganzer Bildschirm): Die Zeichnungen sind im Video. Ohne sie aufnehmen: beim Start den Reiter „Workspaces“ wählen."
                         };
                         if let Some(b) = self.bar.borrow().as_ref() { b.hint.set_text(t); }
                     }
@@ -1209,7 +1218,7 @@ impl RecorderUi {
 
 impl RecorderUi {
     /// Zeichenebene starten (eigener Prozess mit gtk4-layer-shell)
-    fn start_whiteboard(self: &Rc<Self>, dir: &std::path::Path, monitor: &str, prefix: &str) {
+    fn start_whiteboard(self: &Rc<Self>, dir: &std::path::Path, monitor: &str, prefix: &str, hidden: bool) {
         let set_hint = |t: &str| { if let Some(b) = self.bar.borrow().as_ref() { b.hint.set_text(t); } };
         let Some(lib) = crate::whiteboard::library() else {
             set_hint("Whiteboard nicht verfügbar: Bitte das Paket gtk4-layer-shell installieren.");
@@ -1219,7 +1228,7 @@ impl RecorderUi {
         let opts = {
             let Some(app) = self.app.upgrade() else { return };
             let s = app.settings.borrow();
-            crate::whiteboard::Opts { monitor, right: s.wb_right, top: s.wb_top, color: s.wb_color.clone(), width: s.wb_width as usize, fade: FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0), draw: false, prefix: prefix.to_string() }
+            crate::whiteboard::Opts { monitor, right: s.wb_right, top: s.wb_top, color: s.wb_color.clone(), width: s.wb_width as usize, fade: FADES.get(self.dd_fade.selected() as usize).copied().unwrap_or(0.0), draw: false, prefix: prefix.to_string(), hidden }
         };
         let preload = match std::env::var("LD_PRELOAD") { Ok(p) if !p.is_empty() => format!("{}:{p}", lib.display()), _ => lib.display().to_string() };
         let exe = std::env::current_exe().unwrap_or_else(|_| "ws-video".into());

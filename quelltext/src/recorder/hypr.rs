@@ -107,6 +107,39 @@ pub fn monitors() -> Vec<Monitor> {
     out
 }
 
+/// Monitor eines aufgenommenen Arbeitsbereichs (Hyprland ab 0.57: Das Portal meldet ihn als „virtuelle“ Quelle in
+/// der Bildgröße seines Monitors). Passen mehrere Monitore, zählt der zugeordnete, sonst einer, auf dem WS.Video
+/// nicht läuft. None = keiner passt (dann wurde ein Bereich gewählt).
+pub fn workspace_capture_monitor(size: Option<(i32, i32)>, assigned: &[String], own: &str) -> Option<String> {
+    let (w, h) = size?;
+    pick_monitor_by_size(&monitors(), (w, h), assigned, own)
+}
+
+fn pick_monitor_by_size(mons: &[Monitor], size: (i32, i32), assigned: &[String], own: &str) -> Option<String> {
+    let fits: Vec<&Monitor> = mons.iter().filter(|m| m.pw as i32 == size.0 && m.ph as i32 == size.1).collect();
+    fits.iter().find(|m| assigned.iter().any(|a| a == &m.name))
+        .or_else(|| fits.iter().find(|m| m.name != own))
+        .or_else(|| fits.first())
+        .map(|m| m.name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arbeitsbereich_monitor() {
+        let m = |name: &str, pw: u32, ph: u32| Monitor { name: name.into(), x: 0.0, y: 0.0, w: pw as f64, h: ph as f64, pw, ph, scale: 1.0 };
+        let mons = vec![m("eDP-1", 3840, 2160), m("DVI-I-2", 2560, 1440), m("HDMI-A-1", 2560, 1440)];
+        assert_eq!(pick_monitor_by_size(&mons, (3840, 2160), &[], "DVI-I-2").as_deref(), Some("eDP-1"));
+        // zwei gleich große: der zugeordnete, sonst nicht der eigene
+        assert_eq!(pick_monitor_by_size(&mons, (2560, 1440), &["HDMI-A-1".into()], "").as_deref(), Some("HDMI-A-1"));
+        assert_eq!(pick_monitor_by_size(&mons, (2560, 1440), &[], "DVI-I-2").as_deref(), Some("HDMI-A-1"));
+        // Bereich: kein Monitor passt
+        assert_eq!(pick_monitor_by_size(&mons, (800, 600), &[], ""), None);
+    }
+}
+
 /// Fenster, das gerade aufgenommen wird: Lage und Größe (logische Pixel), Monitor (Name und Rechteck)
 pub struct RecWindow {
     pub rect: [f64; 4],

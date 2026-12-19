@@ -74,6 +74,7 @@ pub fn enter(ed: &Rc<Editor>, clip: u64, select: Option<String>) {
         draw: true,
         // eigene Kennungen für im Editor gezeichnete Elemente
         prefix: "e".into(),
+        hidden: false,
     };
     let objects = visible(ed, clip);
     let tafel = crate::whiteboard::Tafel::new(opts, objects, view, sink, on_exit, undo);

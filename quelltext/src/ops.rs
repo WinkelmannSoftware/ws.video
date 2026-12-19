@@ -552,6 +552,12 @@ pub fn board_source(lines: &[serde_json::Value]) -> BoardSource {
                 }
             }
         }
+        // Arbeitsbereich aufgenommen (Hyprland ab 0.57): Die Zeichenebene war vom Mitfilmen ausgenommen, die Tafel ist
+        // der ganze Monitor und damit das ganze Bild
+        if l.get("art").and_then(|a| a.as_str()) == Some("arbeitsbereich") {
+            let monitor = l.get("monitor").and_then(|m| m.as_str()).unwrap_or("").to_string();
+            return BoardSource { window: true, monitor, rect: [0.0, 0.0, 1.0, 1.0] };
+        }
         // Fenster aufgenommen, aber nicht gefunden: Die Zeichnungen fehlen im Video, also sichtbar über das ganze Bild
         if l.get("art").and_then(|a| a.as_str()) == Some("fenster-unbekannt") {
             return BoardSource { window: true, monitor: String::new(), rect: [0.0, 0.0, 1.0, 1.0] };

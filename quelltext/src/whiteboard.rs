@@ -5,8 +5,10 @@
 //! braucht: Die Bibliothek gtk4-layer-shell muss vor libwayland geladen werden, deshalb startet WS.Video den
 //! Prozess mit `LD_PRELOAD`. Ohne die Bibliothek fehlt nur das Whiteboard, das übrige Programm hängt nicht davon ab.
 //!
-//! Die Zeichnungen werden mitgefilmt: Hyprland kann eine Ebene nur vom Teilen ausnehmen, indem es sie im Bild
-//! schwarz übermalt (`no_screen_share`), und die Zeichenebene bedeckt den ganzen Monitor. Zusätzlich gehen alle
+//! Bei einer Monitor-Aufnahme werden die Zeichnungen mitgefilmt: Hyprland kann eine Ebene dort nur vom Teilen
+//! ausnehmen, indem es sie im Bild schwarz übermalt (`no_screen_share`), und die Zeichenebene bedeckt den ganzen
+//! Monitor. Bei einer Arbeitsbereich-Aufnahme (Hyprland ab 0.57) lässt es Ebenen mit dieser Regel ganz weg; dann
+//! heißt die Ebene `NAMESPACE_HIDDEN` und die Zeichnungen sind nicht im Video. Zusätzlich gehen alle
 //! Änderungen als Objekte in `whiteboard.v1.jsonl` (für Abschnitte, Karten-Export und Auswertung).
 //!
 //! Verbindung zum Rekorder: Jede Änderung geht als JSON-Zeile (Format whiteboard.v1, ohne Zeit) auf die
@@ -21,6 +23,20 @@ use std::rc::Rc;
 
 /// Name der Ebenen (bis 0.17.0 „ws-video-whiteboard“ – für den galt eine Regel, die das Bild schwärzte)
 pub const NAMESPACE: &str = "ws-video-tafel";
+/// Name der Ebenen, wenn ein Arbeitsbereich aufgenommen wird (Hyprland ab 0.57): Für diesen Namen gilt zur Laufzeit
+/// die Regel `no_screen_share`. Hyprland lässt solche Ebenen bei einer Arbeitsbereich-Aufnahme ganz weg
+/// (bei einer Monitor-Aufnahme würde es sie schwarz übermalen, deshalb gilt die Regel nur für diesen Namen).
+pub const NAMESPACE_HIDDEN: &str = "ws-video-tafel-unsichtbar";
+
+/// Unter Hyprland: Regel `no_screen_share` für `NAMESPACE_HIDDEN` setzen (nur zur Laufzeit, die Einstellungsdateien
+/// bleiben unberührt). Liefert, ob Hyprland sie angenommen hat.
+pub fn hide_from_workspace_capture() -> bool {
+    if !crate::recorder::hypr::available() { return false; }
+    let lua = format!("eval hl.layer_rule({{ name = \"{NAMESPACE_HIDDEN}\", match = {{ namespace = \"^{NAMESPACE_HIDDEN}$\" }}, no_screen_share = true }})");
+    if crate::recorder::hypr::request(&lua).map(|r| r.trim() == "ok").unwrap_or(false) { return true; }
+    // Einstellungen ohne Lua
+    crate::recorder::hypr::request(&format!("keyword layerrule noscreenshare, {NAMESPACE_HIDDEN}")).map(|r| r.trim() == "ok").unwrap_or(false)
+}
 
 // ---------------------------------------------------------------------------------------------
 // gtk4-layer-shell über dlsym (die Bibliothek ist per LD_PRELOAD geladen)
@@ -131,6 +147,8 @@ pub struct Opts {
     pub draw: bool,
     /// Vorsatz der Kennungen, damit mehrere Zeichenebenen (je Monitor) sich nicht überschneiden
     pub prefix: String,
+    /// Ebenen nicht mitfilmen (Arbeitsbereich-Aufnahme, Regel für `NAMESPACE_HIDDEN` ist gesetzt)
+    pub hidden: bool,
 }
 
 impl Opts {
@@ -139,7 +157,7 @@ impl Opts {
             format!("monitor={}", self.monitor), format!("seite={}", if self.right { "rechts" } else { "links" }),
             format!("oben={}", self.top), format!("farbe={}", self.color), format!("staerke={}", self.width),
             format!("ausblenden={}", self.fade), format!("zeichnen={}", if self.draw { 1 } else { 0 }),
-            format!("praefix={}", self.prefix),
+            format!("praefix={}", self.prefix), format!("verbergen={}", if self.hidden { 1 } else { 0 }),
         ]
     }
     pub fn from_args(args: &[String]) -> Opts {
@@ -153,6 +171,7 @@ impl Opts {
             fade: get("ausblenden").parse().unwrap_or(0.0),
             draw: get("zeichnen") == "1",
             prefix: get("praefix").chars().filter(|c| c.is_ascii_alphanumeric()).collect(),
+            hidden: get("verbergen") == "1",
         }
     }
 }
@@ -1515,7 +1534,7 @@ pub fn run(args: &[String]) -> i32 {
     for (w, full) in [(&canvas, true), (&bar, false)] {
         let p = wptr(w);
         ls::init(p);
-        ls::namespace(p, NAMESPACE);
+        ls::namespace(p, if opts.hidden { NAMESPACE_HIDDEN } else { NAMESPACE });
         ls::layer(p, ls::LAYER_OVERLAY);
         if let Some(m) = &monitor {
             use glib::translate::ToGlibPtr;
@@ -2820,7 +2839,7 @@ mod tests {
     use super::*;
     #[test]
     fn optionen_hin_und_zurueck() {
-        let o = Opts { monitor: "DP-1".into(), right: true, top: 222, color: "#00e676".into(), width: 2, fade: 5.0, draw: true, prefix: "b".into() };
+        let o = Opts { monitor: "DP-1".into(), right: true, top: 222, color: "#00e676".into(), width: 2, fade: 5.0, draw: true, prefix: "b".into(), hidden: true };
         let b = Opts::from_args(&o.to_args());
         assert_eq!((b.monitor.as_str(), b.right, b.top, b.color.as_str(), b.width, b.fade, b.draw), ("DP-1", true, 222, "#00e676", 2, 5.0, true));
     }
@@ -2951,6 +2970,29 @@ mod tests {
         c2.board[1].fade_out = 0.25;
         let desc = crate::annot::board_desc(&c2);
         assert!(desc.split(';').any(|e| e.starts_with("2.0000,4.0000,2.0000,4.0000,0.5000,0.2500,")), "{desc}");
+    }
+
+    #[test]
+    fn arbeitsbereich_als_eigene_ebene() {
+        // Arbeitsbereich aufgenommen: Zeichnungen nicht im Video, also sichtbare Spur über das ganze Bild,
+        // nur die Elemente des aufgenommenen Monitors
+        let lines: Vec<Value> = vec![
+            json!({"op": "aufnahme", "t": 0, "art": "arbeitsbereich", "monitor": "DVI-I-2"}),
+            json!({"op": "add", "t": 1000, "id": "w1", "monitor": "DVI-I-2", "type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}),
+            json!({"op": "add", "t": 1500, "id": "bw1", "monitor": "eDP-1", "type": "rect", "rect": [0.1, 0.1, 0.2, 0.2]}),
+        ];
+        let mut p = crate::model::Project { width: 2560, height: 1440, fps: 30, ..Default::default() };
+        let ids = crate::ops::add_board_clips(&mut p, &lines, 0.0, 10.0);
+        let c = p.clip(ids[0]).unwrap();
+        assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 2560.0, 1440.0));
+        assert_eq!(c.board.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["w1"]);
+        let tr = p.track(c.track).unwrap();
+        assert!(!tr.hidden);
+        assert_eq!(tr.name, "Abschnitt 1 · Whiteboard");
+        // Die Zeichenebene bekommt dann den Namen, für den die Regel gilt
+        let o = Opts::from_args(&["monitor=DVI-I-2".into(), "verbergen=1".into()]);
+        assert!(o.hidden);
+        assert!(!Opts::from_args(&["monitor=DVI-I-2".into()]).hidden);
     }
 
     #[test]

@@ -67,6 +67,12 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Desktop aufnehmen ohne die Zeichnungen ab 0.22.1
+
+- Mit Hyprland ab 0.57 und xdg-desktop-portal-hyprland ab 1.5 beim Aufnahmestart im Auswahlfenster den Reiter **„Workspaces“** wählen und den Arbeitsbereich anklicken. Gefilmt wird der ganze Desktop mit Fenstern und Leiste, die Zeichenebene und die Werkzeugleiste lässt Hyprland dabei ganz weg.
+- WS.Video erkennt diese Aufnahmeart (das Portal meldet eine „virtuelle“ Quelle in der Größe eines Monitors) und setzt nur zur Laufzeit eine Ebenenregel `no_screen_share` für die Ebene `ws-video-tafel-unsichtbar`; die Hyprland-Einstellungsdateien bleiben unberührt. Die Whiteboard-Spuren sind dann im Editor sichtbar und kommen erst beim Export ins Video.
+- Beim Reiter „Monitors“ bleibt es wie bisher: Die Zeichnungen sind im Video, die Whiteboard-Spur ist ausgeblendet („schon im Video“).
+
 ### Whiteboard im Editor nachbearbeiten ab 0.20.0
 
 - **Dieselben Werkzeuge wie bei der Aufnahme.** Doppelklick auf einen Whiteboard-Abschnitt in der Vorschau (oder rechts „Whiteboard bearbeiten“) legt die Zeichenfläche mit der senkrechten Leiste über die Vorschau. Gezeigt wird, was am Abspielkopf zu sehen ist.

@@ -101,6 +101,19 @@ impl ScreenSource {
     /// xdg-desktop-portal-hyprland (ab 1.5, Hyprland ab 0.57) mit Wiederherstellungsdaten für genau diesen
     /// Arbeitsbereich. Hyprland lässt dabei Ebenen mit der Regel no_screen_share weg, also die Zeichenebene.
     pub async fn open_workspace(workspace: &str, hide_cursor: bool) -> anyhow::Result<ScreenSource> {
+        Self::open_direct("workspace", workspace, hide_cursor).await
+    }
+
+    /// Monitor `output` (Name wie in `hyprctl monitors`, z. B. DVI-I-2) ohne Auswahlfenster aufnehmen, ebenfalls
+    /// direkt bei xdg-desktop-portal-hyprland. So reicht unter Hyprland die Wahl im Feld „Monitor“.
+    pub async fn open_monitor(output: &str, hide_cursor: bool) -> anyhow::Result<ScreenSource> {
+        Self::open_direct("output", output, hide_cursor).await
+    }
+
+    /// `key` = "workspace" (Arbeitsbereich, Quelle der Art „virtuell“) oder "output" (Monitor)
+    async fn open_direct(key: &str, name: &str, hide_cursor: bool) -> anyhow::Result<ScreenSource> {
+        let ws = key == "workspace";
+        let what = if ws { "Arbeitsbereich" } else { "Monitor" };
         let conn = gio::bus_get_future(gio::BusType::Session).await.map_err(|e| anyhow::anyhow!("Sitzungsbus nicht erreichbar ({e})"))?;
         let n = std::process::id();
         let k = { use std::sync::atomic::{AtomicU32, Ordering}; static C: AtomicU32 = AtomicU32::new(0); C.fetch_add(1, Ordering::Relaxed) };
@@ -116,16 +129,16 @@ impl ScreenSource {
             .map_err(|e| anyhow::anyhow!("xdg-desktop-portal-hyprland nicht erreichbar ({e})"))?;
         portal_results(&r, "Sitzung anlegen")?;
 
-        // Wiederherstellungsdaten Version 3 von xdg-desktop-portal-hyprland: Arbeitsbereich und Mauszeiger
+        // Wiederherstellungsdaten Version 3 von xdg-desktop-portal-hyprland: Arbeitsbereich bzw. Monitor und Mauszeiger
         let cursor: u32 = if hide_cursor { 1 } else { 2 };
         let data = glib::VariantDict::new(None);
-        data.insert_value("workspace", &workspace.to_variant());
+        data.insert_value(key, &name.to_variant());
         data.insert_value("withCursor", &cursor.to_variant());
         data.insert_value("token", &"ws-video".to_variant());
         data.insert_value("timeIssued", &(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)).to_variant());
         let restore = ("hyprland".to_string(), 3u32, data.end()).to_variant();
         let opts = glib::VariantDict::new(None);
-        opts.insert_value("types", &4u32.to_variant());
+        opts.insert_value("types", &(if ws { 4u32 } else { 1u32 }).to_variant());
         opts.insert_value("multiple", &false.to_variant());
         opts.insert_value("cursor_mode", &cursor.to_variant());
         opts.insert_value("restore_data", &restore);
@@ -136,23 +149,24 @@ impl ScreenSource {
         };
         let r = match call("SelectSources", glib::Variant::tuple_from_iter([opath(&request("s")), opath(&session), app.to_variant(), opts.end()])).await {
             Ok(r) => r,
-            Err(e) => { close(&conn).await; anyhow::bail!("Arbeitsbereich wählen: {e}"); }
+            Err(e) => { close(&conn).await; anyhow::bail!("{what} wählen: {e}"); }
         };
-        if let Err(e) = portal_results(&r, "Arbeitsbereich wählen") { close(&conn).await; return Err(e); }
+        if let Err(e) = portal_results(&r, &format!("{what} wählen")) { close(&conn).await; return Err(e); }
 
         let r = match call("Start", glib::Variant::tuple_from_iter([opath(&request("t")), opath(&session), app.to_variant(), "".to_variant(), glib::VariantDict::new(None).end()])).await {
             Ok(r) => r,
-            Err(e) => { close(&conn).await; anyhow::bail!("Aufnahme des Arbeitsbereichs starten: {e}"); }
+            Err(e) => { close(&conn).await; anyhow::bail!("Aufnahme ({what} {name}) starten: {e}"); }
         };
-        let res = match portal_results(&r, "Aufnahme des Arbeitsbereichs starten") { Ok(d) => d, Err(e) => { close(&conn).await; return Err(e); } };
+        let res = match portal_results(&r, &format!("Aufnahme ({what} {name}) starten")) { Ok(d) => d, Err(e) => { close(&conn).await; return Err(e); } };
         let Some(streams) = res.lookup_value("streams", None) else { close(&conn).await; anyhow::bail!("Das Portal hat keine Quelle geliefert.") };
         let Some(first) = streams.try_child_value(0) else { close(&conn).await; anyhow::bail!("Das Portal hat keine Quelle geliefert.") };
         let node = first.try_child_value(0).and_then(|v| v.get::<u32>()).unwrap_or(0);
         let props = glib::VariantDict::new(first.try_child_value(1).as_ref());
         let pair = |k: &str| props.lookup_value(k, None).and_then(|v| v.get::<(i32, i32)>());
         let source_type = props.lookup_value("source_type", None).and_then(|v| v.get::<u32>()).unwrap_or(0);
-        // nur ein Arbeitsbereich ist richtig: Hat das Portal etwas anderes gewählt (z. B. nach Rückfrage), abbrechen
-        if node == 0 || source_type != 4 { close(&conn).await; anyhow::bail!("Das Portal hat keinen Arbeitsbereich geliefert."); }
+        // nur genau das Gewünschte ist richtig: Hat das Portal etwas anderes gewählt (z. B. nach Rückfrage), abbrechen
+        let want = if ws { 4 } else { 1 };
+        if node == 0 || source_type != want { close(&conn).await; anyhow::bail!("Das Portal hat nicht den {what} {name} geliefert."); }
         Ok(ScreenSource {
             node,
             size: pair("size"),
@@ -160,9 +174,9 @@ impl ScreenSource {
             cursor_hidden: hide_cursor,
             restore_token: None,
             window: false,
-            virtual_source: true,
-            workspace: workspace.to_string(),
-            output: None,
+            virtual_source: ws,
+            workspace: if ws { name.to_string() } else { String::new() },
+            output: if ws { None } else { Some(name.to_string()) },
             backend: Backend::Direct { conn, session },
         })
     }

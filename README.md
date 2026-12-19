@@ -67,6 +67,13 @@ Ab 0.13.0 gibt es unter Anmerkungen → Schulung fertige Bausteine: Notizzettel 
 - **Rechts:** Ein- und Ausblenden in Sekunden, Farbe, Text, Ende. **Strg+C / Strg+V** kopiert ein Element und fügt es am Abspielkopf ein (leicht versetzt), **Entf** löscht es.
 - Projekte aus 0.19.0 bis 0.21.0 werden beim Öffnen umgestellt: Jeder Abschnitt bekommt seine eigene Spur.
 
+### Monitor wählen und aktivem Bildschirm folgen ab 0.22.5
+
+- Unter Hyprland reicht das Feld **Monitor** im Aufnahmefenster: WS.Video öffnet den gewählten Monitor selbst, ohne Auswahlfenster, und zeigt ihn gleich in der Vorschau. „Quelle wählen …“ braucht es nur noch für ein einzelnes Fenster oder einen Bereich; wählst du dort einen Monitor, stellt sich das Feld von selbst darauf ein.
+- **Aktivem Bildschirm folgen:** Haken setzen, unter **Zweiter Monitor** schlägt WS.Video einen vor (nicht den ersten und möglichst nicht den, auf dem WS.Video läuft). Im Video ist dann immer der Monitor zu sehen, auf dem der Mauszeiger steht; steht er auf einem dritten Monitor, bleibt das Bild beim letzten.
+- Derselbe Monitor als erster und zweiter wird abgelehnt, mit Hinweis. Bisher konnte das passieren, wenn das Auswahlfenster für beide Quellen dieselbe Wahl wiederhergestellt hat; dann hat das Folgen nie umgeschaltet.
+- Prüfen ohne Aufnahme: `ws-video --test-monitor DVI-I-2` öffnet den Monitor beim Portal und schließt ihn wieder.
+
 ### Nummern frei wählen ab 0.22.4
 
 - Das Werkzeug **Nummer** (N) öffnet neben der Leiste ein Feld mit den Nummern 1 bis 20. Die gewählte Nummer kommt als Nächstes, danach zählt sie bei jedem Klick eins weiter, ohne Obergrenze. Mit den Ziffertasten geht es auch (1–9, 0 = 10).

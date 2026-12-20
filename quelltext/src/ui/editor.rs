@@ -534,6 +534,7 @@ impl Editor {
             ("export", "Untertitel speichern (SRT, VTT) …", "s_export"),
             ("save", "Text als Markdown speichern", "s_md"),
             ("wand", "Titel, Beschreibung und Vorschaubilder (KI) …", "s_ai"),
+            ("card", "Artikel für die Webseite (KI) …", "s_article"),
             ("import", "Spracherkennung einrichten …", "s_model"),
         ]);
 

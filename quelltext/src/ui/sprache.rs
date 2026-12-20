@@ -20,6 +20,7 @@ pub fn action(ed: &Rc<Editor>, a: &str) {
         "s_range" => toggle_range(ed),
         "s_md" => save_md(ed),
         "s_ai" => suggest(ed),
+        "s_article" => article(ed),
         _ => {}
     }
 }
@@ -694,6 +695,96 @@ fn suggest(ed: &Rc<Editor>) {
                         if !r.note.is_empty() { t.push_str(&format!("\n\n{}", r.note)); }
                         stage.set_text(&t);
                         if let Some(f) = &r.suggestions { open_path(f); }
+                    }
+                    Err(e) => stage.set_text(&format!("Das ging nicht: {e}")),
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    dlg.present();
+}
+
+fn article(ed: &Rc<Editor>) {
+    if sp::subtitle_lines(&ed.st.borrow().project).is_empty() { ed.show_note("Noch keine Untertitel. Zuerst „Text erkennen“."); return; }
+    ed.save();
+    let Some((dlg, root)) = dialog(ed, "Artikel für die Webseite", 560) else { return };
+    dlg.set_modal(false);
+    let settings = crate::settings::Settings::load();
+    let models = crate::ki::ollama_models();
+    let model = models.as_ref().ok().and_then(|m| crate::ki::pick_model(m, &settings.ai_model));
+    root.append(&wrap("Aus deinem gesprochenen Text schreibt die lokale KI einen persönlichen Artikel: welches Problem du hattest und wie du es Schritt für Schritt gelöst hast. Ohne YouTube-Sprache: „auf meinem Kanal“ wird zu „auf meiner Webseite“, Zuschauer zu Lesern. Dazu ein Bild aus der Aufnahme zu jedem Abschnitt und ein Titelbild mit neongrünem Rahmen. Alles liegt danach im Projektordner unter text/.", ""));
+    let status = match (&models, &model) {
+        (Err(_), _) => "Die lokale KI (Ollama) läuft nicht. Dann entsteht eine fertige Anfrage, die du in Claude oder ChatGPT einfügst.".to_string(),
+        (Ok(_), None) => format!("Ollama läuft, hat aber noch kein Modell. Im Terminal: ollama pull {}", crate::ki::MODEL_HINT),
+        (Ok(_), Some(m)) => format!("Lokale KI: {m}. Läuft komplett auf deinem Rechner und dauert einige Minuten, du kannst weiterarbeiten."),
+    };
+    root.append(&wrap(&status, "ws-dim ws-small"));
+    let stage = wrap("", "");
+    stage.set_selectable(true);
+    root.append(&stage);
+    let spinner = gtk::Spinner::new();
+    root.append(&spinner);
+    let buttons = hbox(8);
+    buttons.set_halign(gtk::Align::End);
+    let b_rules = gtk::Button::with_label("Ersetzungen …");
+    b_rules.set_tooltip_text(Some("Liste „gesagt => im Artikel“ bearbeiten, z. B. auf meinem Kanal => auf meiner Webseite"));
+    let b_folder = gtk::Button::with_label("Ordner öffnen");
+    let b_copy = gtk::Button::with_label("Anfrage kopieren");
+    let b_go = gtk::Button::with_label(if model.is_some() { "Artikel schreiben" } else { "Anfrage erstellen" });
+    b_go.add_css_class("ws-primary");
+    b_copy.set_visible(false);
+    for b in [&b_rules, &b_folder, &b_copy, &b_go] { buttons.append(b); }
+    root.append(&buttons);
+    b_rules.connect_clicked(|_| { let _ = crate::ki::load_web_rules(); open_path(&crate::ki::web_rules_path()); });
+    let dir = base_dir(ed);
+    { let td = crate::ki::text_dir(&dir); b_folder.connect_clicked(move |_| { let _ = std::fs::create_dir_all(&td); open_path(&td); }); }
+    let request: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    {
+        let request = request.clone();
+        let dlg = dlg.clone();
+        b_copy.connect_clicked(move |_| {
+            if let Some(text) = request.borrow().as_ref().and_then(|p| std::fs::read_to_string(p).ok()) { dlg.clipboard().set_text(&text); }
+        });
+    }
+    {
+        let ed = ed.clone();
+        let (stage, spinner, b_copy) = (stage.clone(), spinner.clone(), b_copy.clone());
+        let wanted = settings.ai_model.clone();
+        b_go.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            spinner.start();
+            let project = ed.st.borrow().project.clone();
+            let (dir, wanted) = (dir.clone(), wanted.clone());
+            let msg: Arc<Mutex<String>> = Arc::new(Mutex::new("Wird vorbereitet …".into()));
+            let done: Arc<Mutex<Option<Result<crate::ki::ArticleResult, String>>>> = Arc::new(Mutex::new(None));
+            {
+                let (msg, done) = (msg.clone(), done.clone());
+                std::thread::spawn(move || {
+                    crate::crashlog::note("Artikel gestartet");
+                    let m2 = msg.clone();
+                    let r = crate::ki::run_article(&project, &dir, &wanted, &move |t: &str| { *m2.lock().unwrap() = t.to_string(); });
+                    crate::crashlog::note(&format!("Artikel beendet: {}", if r.is_ok() { "ok" } else { "Fehler" }));
+                    *done.lock().unwrap() = Some(r);
+                });
+            }
+            let (stage, spinner, b_copy, request, b) = (stage.clone(), spinner.clone(), b_copy.clone(), request.clone(), b.clone());
+            glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
+                let Some(r) = done.lock().unwrap().take() else { stage.set_text(&msg.lock().unwrap()); return glib::ControlFlow::Continue };
+                spinner.stop();
+                b.set_sensitive(true);
+                b.set_label("Noch einmal");
+                let fname = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                match r {
+                    Ok(r) => {
+                        *request.borrow_mut() = Some(r.request.clone());
+                        b_copy.set_visible(true);
+                        let mut t = String::from("Fertig. Im Ordner text/:");
+                        if let Some(f) = &r.article { t.push_str(&format!("\n• {}\n• artikel-bilder/ (Titelbild und {} Bilder)", fname(f), r.images)); }
+                        t.push_str(&format!("\n• {} (zum Einfügen in Claude oder ChatGPT)", fname(&r.request)));
+                        if !r.note.is_empty() { t.push_str(&format!("\n\n{}", r.note)); }
+                        stage.set_text(&t);
+                        if let Some(f) = &r.article { open_path(f); }
                     }
                     Err(e) => stage.set_text(&format!("Das ging nicht: {e}")),
                 }

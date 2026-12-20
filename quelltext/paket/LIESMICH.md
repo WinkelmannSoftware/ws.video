@@ -103,6 +103,12 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.1: Artikel für die Webseite
+
+- **Artikel für die Webseite (KI):** Seite „Sprache“. Die lokale KI schreibt aus deinem gesprochenen Text einen persönlichen Artikel in Ich-Form: welches Problem du hattest und wie du es Schritt für Schritt gelöst hast, mit Zwischenüberschriften, Befehlen in Codeblöcken und Fazit. Ergebnis: `text/<Projekt>-artikel.md` mit Vorspann (Titel, Beschreibung für Suchmaschinen, Adresse, Datum), dazu `text/artikel-bilder/` mit Titelbild (neongrüner Rahmen) und einem Bild aus der Aufnahme je Abschnitt.
+- **Ohne YouTube-Sprache:** „auf meinem Kanal“ wird „auf meiner Webseite“, „in diesem Video“ wird „in diesem Artikel“, Zuschauer werden Leser. Die Liste kannst du selbst erweitern: Knopf „Ersetzungen …“ oder `~/.config/ws-video/webseite-ersetzen.txt` (eine Zeile je Ersetzung: `gesagt => im Artikel`).
+- Ohne Ollama entsteht `text/<Projekt>-artikel-anfrage.md` zum Einfügen in Claude oder ChatGPT. Im Terminal: `ws-video --artikel projekt.wsvideo`
+
 ## Neu in 0.26.0: Text als Markdown, Vorschläge für YouTube, Vorschaubilder
 
 Links „Sprache und Untertitel“ (Mikrofon-Symbol):

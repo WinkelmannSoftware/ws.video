@@ -217,7 +217,7 @@ pub fn pick_model(models: &[String], wanted: &str) -> Option<String> {
 
 pub fn ollama_generate(model: &str, prompt: &str) -> Result<String, String> {
     let body = serde_json::json!({ "model": model, "prompt": prompt, "stream": false, "format": "json",
-        "options": { "temperature": 0.7, "num_ctx": 16384 } });
+        "options": { "temperature": 0.7, "num_ctx": 16384, "num_predict": 6000 } });
     let tmp = std::env::temp_dir().join(format!("ws-video-ki-{}.json", std::process::id()));
     std::fs::write(&tmp, body.to_string()).map_err(|e| e.to_string())?;
     let out = std::process::Command::new("curl")
@@ -426,6 +426,229 @@ pub fn run(p: &Project, dir: &Path, with_search: bool, wanted_model: &str, stage
     Ok(res)
 }
 
+
+// ---------- Artikel für die Webseite ----------
+
+pub const WEB_START: &str = "# Ersetzungen für den Webseiten-Artikel: links, was du im Video sagst, rechts, was im Artikel stehen soll.
+# Eine Ersetzung je Zeile, Groß-/Kleinschreibung egal. Längere zuerst.
+auf meinem Kanal => auf meiner Webseite
+auf meinen Kanal => auf meine Webseite
+meinem YouTube-Kanal => meiner Webseite
+meinen YouTube-Kanal => meine Webseite
+meinem Kanal => meiner Webseite
+meinen Kanal => meine Webseite
+meines Kanals => meiner Webseite
+mein Kanal => meine Webseite
+in diesem Video => in diesem Artikel
+im heutigen Video => im heutigen Artikel
+im nächsten Video => im nächsten Artikel
+im letzten Video => im letzten Artikel
+Zuschauerinnen und Zuschauer => Leserinnen und Leser
+liebe Zuschauer => liebe Leser
+Zuschauer => Leser
+";
+
+pub fn web_rules_path() -> PathBuf { sprache::dict_path().with_file_name("webseite-ersetzen.txt") }
+
+pub fn load_web_rules() -> Vec<(String, String)> {
+    let path = web_rules_path();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => { if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(&path, WEB_START); WEB_START.to_string() }
+    };
+    parse_web_rules(&text)
+}
+
+pub fn parse_web_rules(text: &str) -> Vec<(String, String)> {
+    text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once("=>").map(|(a, b)| (a.trim().to_string(), b.trim().to_string()))).filter(|(a, _)| !a.is_empty()).collect()
+}
+
+/// Ersetzungen ohne Rücksicht auf Groß-/Kleinschreibung; steht der Fund am Satzanfang groß, bleibt er groß
+pub fn web_wording(text: &str, rules: &[(String, String)]) -> String {
+    let mut out = text.to_string();
+    for (from, to) in rules {
+        let lower = out.to_lowercase();
+        let needle = from.to_lowercase();
+        if lower.len() != out.len() { out = out.replace(from.as_str(), to); continue; }
+        let mut res = String::with_capacity(out.len());
+        let mut i = 0;
+        while let Some(pos) = lower[i..].find(&needle) {
+            let a = i + pos;
+            let b = a + needle.len();
+            // nur ganze Wörter am Anfang
+            let before_ok = out[..a].chars().next_back().map(|c| !c.is_alphanumeric()).unwrap_or(true);
+            if !before_ok { res.push_str(&out[i..b]); i = b; continue; }
+            res.push_str(&out[i..a]);
+            let upper = out[a..].chars().next().map(|c| c.is_uppercase()).unwrap_or(false);
+            if upper { let mut c = to.chars(); if let Some(f) = c.next() { res.extend(f.to_uppercase()); res.push_str(c.as_str()); } } else { res.push_str(to); }
+            i = b;
+        }
+        res.push_str(&out[i..]);
+        out = res;
+    }
+    out
+}
+
+pub fn article_prompt(name: &str, paras: &[(f64, String)], dict: &[String]) -> String {
+    let mut text = String::new();
+    for (t, p) in paras {
+        if text.len() > 16000 { text.push_str("[… gekürzt]\n"); break; }
+        text.push_str(&format!("[{}] {}\n", stamp(*t), p));
+    }
+    let mut s = String::from("Du schreibst für mich einen Artikel für meine Webseite winkelmann.software. Grundlage ist mein gesprochener Text aus einer Bildschirmaufnahme (unten, mit Zeitmarken). Schreibe auf Deutsch.\n\n");
+    s.push_str(&format!("Thema/Arbeitstitel: „{name}“.\n\n"));
+    s.push_str("So soll der Artikel sein:\n");
+    s.push_str("- Ich-Form, persönlich und ehrlich: Ich erzähle, welches Problem ich hatte und wie ich es gelöst habe. Der Leser soll sich darin wiederfinden.\n");
+    s.push_str("- Aufbau: Einleitung mit dem Problem (was hat mich gestört, warum betrifft das auch den Leser), dann die Lösung Schritt für Schritt in Abschnitten mit Zwischenüberschriften, nummerierte Schritte, Befehle und Eingaben in Markdown-Codeblöcken, dann das Ergebnis, am Ende ein kurzes Fazit mit einer freundlichen Einladung, sich bei Fragen zu melden.\n");
+    s.push_str("- Es ist ein Artikel, kein Video: keine Wörter wie Video, Kanal, abonnieren, Like, Glocke, „unten in den Kommentaren“, „wie ihr seht“. Statt „auf meinem Kanal“ heißt es „auf meiner Webseite“. Leser statt Zuschauer.\n");
+    s.push_str("- Mündliche Füllwörter, Wiederholungen und Versprecher weglassen, sauber formulieren. Nichts erfinden, was nicht im Text steht.\n");
+    s.push_str("- 800 bis 1500 Wörter. Zwischenüberschriften als Fragen oder klare Schritte, gut für Suchmaschinen.\n");
+    s.push_str("- Zu jedem Abschnitt die Zeitmarke (Sekunden) einer Stelle der Aufnahme, deren Bild gut dazu passt.\n\n");
+    if !dict.is_empty() { s.push_str(&format!("Eigennamen genau so schreiben: {}.\n\n", dict.join(", "))); }
+    s.push_str("Antworte nur mit JSON in dieser Form:\n{\"titel\": \"…\", \"beschreibung\": \"höchstens 155 Zeichen für Suchmaschinen\", \"slug\": \"kurz-mit-bindestrichen\", \"einleitung\": \"Markdown\", \"abschnitte\": [{\"ueberschrift\": \"…\", \"text\": \"Markdown\", \"sekunde\": 12}], \"fazit\": \"Markdown\"}\n\n");
+    s.push_str("Gesprochener Text:\n");
+    s.push_str(&text);
+    s
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+pub struct Section {
+    #[serde(default, alias = "titel", alias = "heading")]
+    pub ueberschrift: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, alias = "zeit", alias = "sekunden")]
+    pub sekunde: f64,
+}
+
+#[derive(Deserialize, Default, Debug, Clone)]
+pub struct Article {
+    #[serde(default, alias = "title")]
+    pub titel: String,
+    #[serde(default, alias = "description")]
+    pub beschreibung: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub einleitung: String,
+    #[serde(default, alias = "sections")]
+    pub abschnitte: Vec<Section>,
+    #[serde(default)]
+    pub fazit: String,
+}
+
+pub fn parse_article(answer: &str) -> Option<Article> {
+    let a = answer.find('{')?;
+    let b = answer.rfind('}')?;
+    if b <= a { return None; }
+    let art: Article = serde_json::from_str(&answer[a..=b]).ok()?;
+    if art.titel.trim().is_empty() || art.abschnitte.is_empty() { return None; }
+    Some(art)
+}
+
+pub fn slugify(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        match c {
+            'ä' => out.push_str("ae"), 'ö' => out.push_str("oe"), 'ü' => out.push_str("ue"), 'ß' => out.push_str("ss"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            _ => if !out.ends_with('-') && !out.is_empty() { out.push('-') },
+        }
+    }
+    out.trim_end_matches('-').chars().take(70).collect::<String>().trim_end_matches('-').to_string()
+}
+
+fn today() -> String { gtk::glib::DateTime::now_local().ok().and_then(|d| d.format("%Y-%m-%d").ok()).map(|s| s.to_string()).unwrap_or_default() }
+
+/// Artikel als Markdown mit Vorspann (Titel, Beschreibung, Adresse, Datum, Bild) für die Webseite
+pub fn article_md(art: &Article, rules: &[(String, String)], images: &[Option<String>], hero: Option<&str>) -> String {
+    let w = |t: &str| web_wording(t.trim(), rules);
+    let slug = if art.slug.trim().is_empty() { slugify(&art.titel) } else { slugify(&art.slug) };
+    let q = |t: &str| t.replace('"', "\\\"");
+    let mut m = format!("---\ntitle: \"{}\"\ndescription: \"{}\"\nslug: {}\ndate: {}\n", q(&w(&art.titel)), q(&w(&art.beschreibung)), slug, today());
+    if let Some(h) = hero { m.push_str(&format!("image: {h}\n")); }
+    m.push_str("---\n\n");
+    m.push_str(&format!("# {}\n\n", w(&art.titel)));
+    if let Some(h) = hero { m.push_str(&format!("![{}]({h})\n\n", w(&art.titel))); }
+    if !art.einleitung.trim().is_empty() { m.push_str(&format!("{}\n\n", w(&art.einleitung))); }
+    for (i, sec) in art.abschnitte.iter().enumerate() {
+        if !sec.ueberschrift.trim().is_empty() { m.push_str(&format!("## {}\n\n", w(&sec.ueberschrift))); }
+        if let Some(Some(img)) = images.get(i) { m.push_str(&format!("![{}]({img})\n\n", w(&sec.ueberschrift))); }
+        m.push_str(&format!("{}\n\n", w(&sec.text)));
+    }
+    if !art.fazit.trim().is_empty() { m.push_str(&format!("## Fazit\n\n{}\n", w(&art.fazit))); }
+    m
+}
+
+pub struct ArticleResult {
+    pub article: Option<PathBuf>,
+    pub request: PathBuf,
+    pub images: usize,
+    pub model: Option<String>,
+    pub note: String,
+}
+
+/// Artikel für die Webseite: Anfrage bauen und speichern, mit Ollama schreiben lassen, Bilder aus der Aufnahme holen
+pub fn run_article(p: &Project, dir: &Path, wanted_model: &str, stage: &dyn Fn(&str)) -> Result<ArticleResult, String> {
+    let name = project_name(dir);
+    let lines = sprache::subtitle_lines(p);
+    if lines.is_empty() { return Err("Noch keine Untertitel. Zuerst „Text erkennen“.".into()); }
+    let rules = load_web_rules();
+    let paras: Vec<(f64, String)> = paragraphs(&lines).into_iter().map(|(t, x)| (t, web_wording(&x, &rules))).collect();
+    let dict = sprache::load_dict();
+    let req = article_prompt(&name, &paras, &dict);
+    let td = text_dir(dir);
+    std::fs::create_dir_all(&td).map_err(|e| e.to_string())?;
+    let request = td.join(format!("{name}-artikel-anfrage.md"));
+    std::fs::write(&request, &req).map_err(|e| e.to_string())?;
+    let mut res = ArticleResult { article: None, request, images: 0, model: None, note: String::new() };
+    let models = match ollama_models() { Ok(m) => m, Err(_) => {
+        res.note = format!("Die lokale KI (Ollama) läuft nicht. Die Anfrage liegt bereit zum Einfügen in Claude oder ChatGPT. Ollama einrichten: sudo pacman -S ollama && sudo systemctl enable --now ollama && ollama pull {MODEL_HINT}");
+        return Ok(res);
+    } };
+    let Some(model) = pick_model(&models, wanted_model) else {
+        res.note = format!("Ollama läuft, hat aber noch kein Modell. Im Terminal: ollama pull {MODEL_HINT}");
+        return Ok(res);
+    };
+    res.model = Some(model.clone());
+    stage(&format!("Die lokale KI ({model}) schreibt den Artikel. Das dauert auf dem Prozessor einige Minuten …"));
+    let answer = ollama_generate(&model, &req)?;
+    let Some(art) = parse_article(&answer) else {
+        let _ = std::fs::write(td.join(format!("{name}-artikel-antwort.txt")), &answer);
+        res.note = "Die Antwort der KI war nicht im erwarteten Format. Sie liegt als artikel-antwort.txt daneben; die Anfrage kannst du in Claude oder ChatGPT einfügen.".into();
+        return Ok(res);
+    };
+    stage("Bilder aus der Aufnahme holen …");
+    let imgdir = td.join("artikel-bilder");
+    let _ = std::fs::create_dir_all(&imgdir);
+    let screen = dir.join("bildschirm.mkv");
+    let dur = p.duration().max(1.0);
+    let mut images = Vec::new();
+    for (i, sec) in art.abschnitte.iter().enumerate() {
+        let t = if sec.sekunde > 0.0 && sec.sekunde < dur { sec.sekunde } else { dur * (i as f64 + 1.0) / (art.abschnitte.len() as f64 + 1.0) };
+        let src = video_at(p, t).or_else(|| screen.is_file().then(|| (screen.to_string_lossy().to_string(), t)));
+        let img = src.and_then(|(path, at)| frame_surface(&path, at)).and_then(|f| {
+            let file = format!("bild-{}.png", i + 1);
+            let mut out = std::fs::File::create(imgdir.join(&file)).ok()?;
+            f.write_to_png(&mut out).ok()?;
+            Some(format!("artikel-bilder/{file}"))
+        });
+        if img.is_some() { res.images += 1; }
+        images.push(img);
+    }
+    // Titelbild: Frage = Titel, neongrüner Rahmen
+    let first = art.abschnitte.first().map(|s| s.sekunde).unwrap_or(0.0);
+    let src = video_at(p, first).or_else(|| screen.is_file().then(|| (screen.to_string_lossy().to_string(), first)));
+    let frame = src.and_then(|(path, at)| frame_surface(&path, at));
+    let hero = render_thumb(frame.as_ref(), &web_wording(&art.titel, &rules), GREEN, &imgdir.join("titelbild.png")).ok().map(|_| "artikel-bilder/titelbild.png");
+    let path = td.join(format!("{name}-artikel.md"));
+    std::fs::write(&path, article_md(&art, &rules, &images, hero)).map_err(|e| e.to_string())?;
+    res.article = Some(path);
+    res.note = format!("Ersetzungen anpassen: {}", web_rules_path().display());
+    Ok(res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,4 +688,18 @@ mod tests {
 
     #[test]
     fn url_kodierung() { assert_eq!(url_enc("Hyprland Fenster ä"), "Hyprland%20Fenster%20%C3%A4"); }
+
+    #[test]
+    fn webseite_ersetzen() {
+        let r = parse_web_rules(WEB_START);
+        let t = web_wording("Herzlich willkommen auf meinem Kanal. Auf meinem Kanal gibt es mehr. In diesem Video zeige ich, liebe Zuschauer, alles. Kanalwechsel bleibt.", &r);
+        assert_eq!(t, "Herzlich willkommen auf meiner Webseite. Auf meiner Webseite gibt es mehr. In diesem Artikel zeige ich, liebe Leser, alles. Kanalwechsel bleibt.");
+        assert_eq!(slugify("Untertitel unter Linux: offline & schnell!"), "untertitel-unter-linux-offline-schnell");
+        let a = parse_article("{\"titel\":\"Mein Weg\",\"beschreibung\":\"kurz\",\"slug\":\"\",\"einleitung\":\"Auf meinem Kanal …\",\"abschnitte\":[{\"ueberschrift\":\"Schritt 1\",\"text\":\"Tu das.\",\"sekunde\":3}],\"fazit\":\"Gut.\"}").unwrap();
+        let md = article_md(&a, &r, &[Some("artikel-bilder/bild-1.png".into())], Some("artikel-bilder/titelbild.png"));
+        assert!(md.starts_with("---\ntitle: \"Mein Weg\""));
+        assert!(md.contains("slug: mein-weg"));
+        assert!(md.contains("Auf meiner Webseite …"));
+        assert!(md.contains("## Schritt 1\n\n![Schritt 1](artikel-bilder/bild-1.png)"));
+    }
 }

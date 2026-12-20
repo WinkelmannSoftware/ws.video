@@ -141,6 +141,14 @@ impl Download {
 // ---------------------------------------------------------------------------------------------
 // Erkennen
 
+static PROGRESS: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+/// Fortschritt der laufenden Erkennung 0..1 (None = keine läuft), für die Anzeige in der Zeitleiste
+pub fn progress() -> Option<f64> { *PROGRESS.lock().unwrap() }
+pub fn set_progress(v: Option<f64>) { *PROGRESS.lock().unwrap() = v; }
+
+/// Ganze Datei (als Bereich in Sekunden)
+pub const WHOLE: (f64, f64) = (0.0, 1e9);
+
 /// Ein erkanntes Wort. Zeiten in Sekunden (in der Tondatei oder, nach `timeline_words`, auf der Zeitleiste).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Word {
@@ -160,6 +168,27 @@ pub struct Transcript {
     pub mtime: u64,
     pub model: String,
     pub words: Vec<Word>,
+    /// erkannte Abschnitte der Datei (Sekunden); leer bei alten Dateien = ganze Datei
+    pub wins: Vec<(f64, f64)>,
+}
+
+impl Transcript {
+    pub fn covers(&self, a: f64, b: f64) -> bool {
+        self.wins.is_empty() || self.wins.iter().any(|w| w.0 <= a + 0.01 && w.1 >= b - 0.01)
+    }
+    /// Neu erkannten Abschnitt einfügen: alte Wörter darin ersetzen, Abschnitte zusammenlegen
+    pub fn merge(&mut self, a: f64, b: f64, words: Vec<Word>) {
+        self.words.retain(|w| w.a < a || w.a >= b);
+        self.words.extend(words);
+        self.words.sort_by(|x, y| x.a.total_cmp(&y.a));
+        self.wins.push((a, b));
+        self.wins.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut m: Vec<(f64, f64)> = Vec::new();
+        for w in self.wins.drain(..) {
+            match m.last_mut() { Some(l) if w.0 <= l.1 + 0.01 => l.1 = l.1.max(w.1), _ => m.push(w) }
+        }
+        self.wins = m;
+    }
 }
 
 fn file_stamp(path: &str) -> (u64, u64) {
@@ -180,6 +209,26 @@ pub fn load_transcript(project_dir: &Path, source: &str, model: &str) -> Option<
     let t: Transcript = serde_json::from_str(&std::fs::read_to_string(transcript_path(project_dir, source)).ok()?).ok()?;
     let (size, mtime) = file_stamp(source);
     (t.source == source && t.size == size && t.mtime == mtime && (model.is_empty() || t.model == model)).then_some(t)
+}
+
+/// Welche Abschnitte der Tondateien für den Bereich `range` (Zeitleiste) gebraucht werden: je Quelle von bis
+/// in Sekunden der Datei
+pub fn source_windows(p: &Project, sources: &[String], range: Option<(f64, f64)>) -> Vec<(String, f64, f64)> {
+    let (ra, rb) = range.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    let mut out = Vec::new();
+    for s in sources {
+        let mut win: Option<(f64, f64)> = None;
+        for c in p.clips.iter().filter(|c| c.carries_audio() && &c.path == s) {
+            let (a, b) = (c.start.max(ra), c.end().min(rb));
+            if b <= a { continue; }
+            let (sa, sb) = (c.source_time(a), c.source_time(b));
+            win = Some(match win { Some(w) => (w.0.min(sa), w.1.max(sb)), None => (sa, sb) });
+        }
+        if let Some(w) = win {
+            if range.is_none() { out.push((s.clone(), WHOLE.0, WHOLE.1)); } else { out.push((s.clone(), w.0.max(0.0), w.1)); }
+        }
+    }
+    out
 }
 
 pub fn save_transcript(project_dir: &Path, t: &Transcript) -> std::io::Result<()> {
@@ -231,8 +280,10 @@ fn is_hallucination(text: &str) -> bool {
 /// Höchstens die Hälfte der Prozessorkerne (etwa 50 % Last), damit der Rechner bedienbar bleibt.
 /// `WS_WHISPER_THREADS` setzt die Zahl von Hand.
 pub fn threads() -> usize {
-    if let Some(n) = std::env::var("WS_WHISPER_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) { return n; }
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    // „alle“: Nachtlauf, niemand arbeitet am Rechner
+    if std::env::var("WS_WHISPER_THREADS").map(|v| v == "alle").unwrap_or(false) { return cores; }
+    if let Some(n) = std::env::var("WS_WHISPER_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|n| *n > 0) { return n; }
     (cores / 2).max(1)
 }
 
@@ -339,22 +390,127 @@ fn quiet_logs() {
     });
 }
 
-/// Eine Tondatei erkennen oder den gespeicherten Text nehmen. `stage` meldet (Abschnitt, 0..1).
-pub fn transcribe_file(project_dir: &Path, source: &str, model: &Path, prompt: &str, stage: Arc<dyn Fn(&str, f64) + Send + Sync>, cancel: Arc<AtomicBool>) -> Result<Transcript, String> {
+/// Den Abschnitt `win` (Sekunden der Datei, `WHOLE` = alles) einer Tondatei erkennen oder den gespeicherten Text
+/// nehmen. `stage` meldet (Abschnitt, 0..1).
+pub fn transcribe_file(project_dir: &Path, source: &str, win: (f64, f64), model: &Path, prompt: &str, stage: Arc<dyn Fn(&str, f64) + Send + Sync>, cancel: Arc<AtomicBool>) -> Result<Transcript, String> {
     let mname = model.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let key = format!("{mname}|{prompt}");
-    if let Some(t) = load_transcript(project_dir, source, &key) { return Ok(t); }
+    let old = load_transcript(project_dir, source, &key);
+    if let Some(t) = old.as_ref().filter(|t| t.covers(win.0, win.1)) { return Ok(t.clone()); }
     let name = Path::new(source).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     stage(&format!("Ton von „{name}“ wird gelesen …"), 0.0);
     let pcm = decode_16k(source, &cancel)?;
-    let secs = pcm.len() as f64 / 16000.0;
-    stage(&format!("Text wird erkannt ({} Ton) …", crate::model::format_dur(secs)), 0.0);
+    let total = pcm.len() as f64 / 16000.0;
+    // etwas Vorlauf und Nachlauf, damit Wörter an den Kanten ganz drin sind
+    let (a, b) = ((win.0 - 0.5).max(0.0), (win.1 + 0.5).min(total));
+    if b <= a + 0.2 { return Err("Im gewählten Bereich ist kein Ton.".into()); }
+    let slice = &pcm[(a * 16000.0) as usize..((b * 16000.0) as usize).min(pcm.len())];
+    stage(&format!("Text wird erkannt ({} Ton) …", crate::model::format_dur(b - a)), 0.0);
     let st = stage.clone();
-    let words = transcribe(model, &pcm, prompt, move |p| st("", p as f64 / 100.0), cancel)?;
+    let mut words = transcribe(model, slice, prompt, move |p| st("", p as f64 / 100.0), cancel)?;
+    for w in words.iter_mut() { w.a += a; w.b += a; }
+    let (wa, wb) = if win == WHOLE { (0.0, total.max(1e9)) } else { (win.0, win.1) };
+    words.retain(|w| w.a >= wa - 0.3 && w.a < wb);
     let (size, mtime) = file_stamp(source);
-    let t = Transcript { source: source.to_string(), size, mtime, model: key, words };
+    let mut t = old.unwrap_or(Transcript { source: source.to_string(), size, mtime, model: key, words: Vec::new(), wins: Vec::new() });
+    if t.wins.is_empty() && !t.words.is_empty() { t.wins.push(WHOLE); }
+    t.merge(wa, wb, words);
     if let Err(e) = save_transcript(project_dir, &t) { eprintln!("ws-video: Text nicht gespeichert: {e}"); }
     Ok(t)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Nachtlauf: vormerken, um 2 Uhr mit allen Kernen erkennen, am nächsten Tag ins Projekt übernehmen
+
+/// Ein vorgemerktes Projekt
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct NightJob {
+    pub project: String,
+    pub range: Option<(f64, f64)>,
+    /// ausgewählte Tondateien (leer = Mikrofon wie sonst)
+    pub sources: Vec<String>,
+    /// "wartet", "fertig" oder "fehler"
+    pub state: String,
+    pub note: String,
+}
+
+pub fn queue_path() -> PathBuf { model_dir().parent().map(|d| d.join("nachts.json")).unwrap_or_else(|| PathBuf::from("nachts.json")) }
+
+pub fn load_queue() -> Vec<NightJob> {
+    std::fs::read_to_string(queue_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_queue(q: &[NightJob]) -> std::io::Result<()> {
+    let p = queue_path();
+    if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
+    let tmp = p.with_extension("json.neu");
+    std::fs::write(&tmp, serde_json::to_string_pretty(q).unwrap_or_default())?;
+    std::fs::rename(tmp, p)
+}
+
+/// Vormerken (ersetzt eine ältere Vormerkung desselben Projekts) und den Zeitgeber einrichten
+pub fn enqueue(job: NightJob) -> Result<(), String> {
+    let mut q = load_queue();
+    q.retain(|j| j.project != job.project);
+    q.push(NightJob { state: "wartet".into(), ..job });
+    save_queue(&q).map_err(|e| e.to_string())?;
+    ensure_timer()
+}
+
+/// systemd-Zeitgeber des Benutzers: jede Nacht um 2 Uhr `ws-video --nachts` (nur wenn der Rechner läuft)
+pub fn ensure_timer() -> Result<(), String> {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let dir = home.join(".config/systemd/user");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // AppImage: die AppImage-Datei selbst, sonst das laufende Programm
+    let exe = std::env::var("APPIMAGE").ok().filter(|p| !p.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok()).unwrap_or_else(|| home.join(".local/bin/ws-video"));
+    let service = format!("[Unit]\nDescription=WS.Video: vorgemerkte Texterkennung\n\n[Service]\nType=oneshot\nEnvironment=WS_WHISPER_THREADS=alle\nNice=10\nExecStart=\"{}\" --nachts\n", exe.display());
+    let timer = "[Unit]\nDescription=WS.Video: Texterkennung nachts um 2 Uhr\n\n[Timer]\nOnCalendar=*-*-* 02:00:00\nPersistent=false\n\n[Install]\nWantedBy=timers.target\n";
+    std::fs::write(dir.join("ws-video-nachts.service"), service).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("ws-video-nachts.timer"), timer).map_err(|e| e.to_string())?;
+    let run = |args: &[&str]| std::process::Command::new("systemctl").arg("--user").args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let _ = run(&["daemon-reload"]);
+    match run(&["enable", "--now", "ws-video-nachts.timer"]) {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err("Der Zeitgeber ließ sich nicht einschalten (systemctl --user). Von Hand: ws-video --nachts".into()),
+    }
+}
+
+/// Alle wartenden Projekte erkennen. Das Projekt selbst bleibt unangetastet: Der Text landet im Ordner `text/`,
+/// WS.Video legt daraus beim nächsten Öffnen die Untertitel an. Gibt (erledigt, Fehler) zurück.
+pub fn run_night(log: &dyn Fn(&str)) -> (usize, usize) {
+    let (mut ok, mut bad) = (0, 0);
+    let Some(model) = current_model() else { log("Kein Sprachmodell eingerichtet."); return (0, 0) };
+    let dict = load_dict();
+    let prompt = prompt(&dict);
+    let todo: Vec<NightJob> = load_queue().into_iter().filter(|j| j.state == "wartet").collect();
+    for job in todo {
+        log(&format!("Projekt: {}", job.project));
+        let res = (|| -> Result<usize, String> {
+            let path = Path::new(&job.project);
+            let p = Project::load(path).map_err(|e| e.to_string())?;
+            let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+            let srcs = if job.sources.is_empty() { sources(&p, &[]) } else { job.sources.clone() };
+            let mut words = 0;
+            for (src, a, b) in source_windows(&p, &srcs, work_range(&p, job.range)) {
+                let stage: Arc<dyn Fn(&str, f64) + Send + Sync> = Arc::new(|_: &str, _: f64| {});
+                words += transcribe_file(&dir, &src, (a, b), &model, &prompt, stage, Arc::new(AtomicBool::new(false)))?.words.len();
+            }
+            Ok(words)
+        })();
+        let mut q = load_queue();
+        if let Some(j) = q.iter_mut().find(|j| j.project == job.project && j.state == "wartet") {
+            match &res {
+                Ok(n) => { j.state = "fertig".into(); j.note = format!("{n} Wörter"); ok += 1; }
+                Err(e) => { j.state = "fehler".into(); j.note = e.clone(); bad += 1; }
+            }
+        }
+        let _ = save_queue(&q);
+        log(&match res { Ok(n) => format!("  fertig, {n} Wörter"), Err(e) => format!("  Fehler: {e}") });
+    }
+    (ok, bad)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -377,6 +533,12 @@ pub fn sources(p: &Project, sel: &[u64]) -> Vec<String> {
 }
 
 /// Wörter der Tondateien auf die Zeitleiste legen: nur was in einem Clip zu hören ist, an dessen Stelle
+pub fn timeline_words_in(p: &Project, transcripts: &[Transcript], range: Option<(f64, f64)>) -> Vec<Word> {
+    let mut v = timeline_words(p, transcripts);
+    if let Some((a, b)) = range { v.retain(|w| w.a >= a - 1e-6 && w.a < b); }
+    v
+}
+
 pub fn timeline_words(p: &Project, transcripts: &[Transcript]) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::new();
     for c in p.clips.iter().filter(|c| c.carries_audio() && !c.muted) {
@@ -456,6 +618,45 @@ pub fn sub_state(text: &str, unsure: &[String]) -> Value {
 
 /// Untertitel ins Projekt: ein Whiteboard-Abschnitt „Untertitel“ auf einer eigenen Spur ganz oben, jede Zeile
 /// ein Element. Vorhandene Untertitel werden ersetzt. Gibt die ID des Abschnitts zurück.
+/// Nur im Bereich `range` (Zeitleiste) ersetzen: Untertitel davor und danach bleiben, wie sie sind.
+/// Bereich für die Erkennung: Liegt eine Marke mitten in einem vorhandenen Untertitel,
+/// wird der Bereich bis an dessen Rand erweitert, damit keine halbe Zeile doppelt stehen bleibt.
+pub fn work_range(p: &Project, range: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (mut ra, mut rb) = range?;
+    for c in p.clips.iter().filter(|c| is_sub_clip(c)) {
+        for it in &c.board {
+            let a = c.start + crate::annot::board_item_time(c, it);
+            let b = c.start + crate::annot::board_item_until(c, it).min(c.duration);
+            if a < ra && b > ra + 0.05 { ra = a; }
+            if a < rb - 0.05 && b > rb { rb = b; }
+        }
+    }
+    Some((ra.max(0.0), rb))
+}
+
+pub fn put_subtitles_in(p: &mut Project, lines: &[Line], range: Option<(f64, f64)>) -> Option<u64> {
+    let Some((ra, rb)) = range else { return put_subtitles(p, lines) };
+    let Some(cid) = p.clips.iter().find(|c| is_sub_clip(c)).map(|c| c.id) else { return put_subtitles(p, lines) };
+    let end = p.duration().max(lines.iter().map(|l| l.b).fold(0.0, f64::max));
+    let c = p.clip_mut(cid)?;
+    let (start, inpoint) = (c.start, c.inpoint);
+    c.board.retain(|it| { let t = start + it.t - inpoint; t < ra - 1e-6 || t >= rb });
+    let mut n = c.board.iter().filter_map(|i| i.id.strip_prefix('u').and_then(|x| x.parse::<u64>().ok())).max().unwrap_or(0);
+    for l in lines {
+        n += 1;
+        c.board.push(BoardItem { id: format!("u{n}"), t: r4(l.a - start + inpoint), until: Some(r4(l.b - start + inpoint)), state: sub_state(&l.text, &l.unsure), ..Default::default() });
+    }
+    c.board.sort_by(|a, b| a.t.total_cmp(&b.t));
+    // Standzeit nicht über den nächsten Untertitel hinaus (an den Kanten des Bereichs)
+    for i in 1..c.board.len() {
+        let next = c.board[i].t - 0.04;
+        let floor = c.board[i - 1].t + 0.1;
+        if let Some(u) = c.board[i - 1].until.as_mut() { if *u > next { *u = next.max(floor); } }
+    }
+    if start + c.duration < end { c.duration = end - start; }
+    Some(cid)
+}
+
 pub fn put_subtitles(p: &mut Project, lines: &[Line]) -> Option<u64> {
     let old_tracks: Vec<u64> = p.clips.iter().filter(|c| is_sub_clip(c)).map(|c| c.track).collect();
     p.clips.retain(|c| !is_sub_clip(c));
@@ -822,6 +1023,32 @@ mod tests {
         assert_eq!(tw.iter().map(|w| w.w.as_str()).collect::<Vec<_>>(), vec!["da", "auch"]);
         assert!((tw[0].a - 3.0).abs() < 1e-9);
         assert_eq!(sources(&p, &[]), vec!["/x/mikrofon.mka".to_string()]);
+    }
+
+    #[test]
+    fn bereich_rastet_an_zeilen() {
+        let mut p = Project::default();
+        let l = |a: f64, b: f64, t: &str| Line { a, b, text: t.into(), unsure: vec![] };
+        put_subtitles(&mut p, &[l(0.5, 2.5, "eins"), l(2.6, 4.0, "zwei"), l(4.2, 6.0, "drei")]);
+        assert_eq!(work_range(&p, Some((3.0, 5.0))), Some((2.6, 6.0)));
+        assert_eq!(work_range(&p, Some((2.55, 4.1))), Some((2.55, 4.1)));
+        assert_eq!(work_range(&p, None), None);
+    }
+
+    #[test]
+    fn bereich_ersetzt_nur_innen() {
+        let mut p = Project::default();
+        let l = |a: f64, t: &str| Line { a, b: a + 1.0, text: t.into(), unsure: vec![] };
+        put_subtitles(&mut p, &[l(1.0, "eins"), l(5.0, "zwei"), l(9.0, "drei")]);
+        put_subtitles_in(&mut p, &[l(4.5, "neu"), l(6.0, "neu2")], Some((4.0, 8.0)));
+        let s: Vec<String> = subtitle_lines(&p).into_iter().map(|x| x.2).collect();
+        assert_eq!(s, vec!["eins", "neu", "neu2", "drei"]);
+        let mut t = Transcript { wins: vec![(0.0, 10.0)], words: vec![w("a", 1.0, 1.2, 1.0), w("b", 12.0, 12.2, 1.0)], ..Default::default() };
+        assert!(t.covers(2.0, 9.0));
+        assert!(!t.covers(8.0, 12.0));
+        t.merge(10.0, 20.0, vec![w("c", 11.0, 11.5, 1.0)]);
+        assert_eq!(t.wins, vec![(0.0, 20.0)]);
+        assert_eq!(t.words.iter().map(|x| x.w.as_str()).collect::<Vec<_>>(), vec!["a", "c"]);
     }
 
     #[test]

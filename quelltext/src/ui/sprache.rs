@@ -17,6 +17,7 @@ pub fn action(ed: &Rc<Editor>, a: &str) {
         "s_dict" => dictionary(ed),
         "s_export" => export(ed),
         "s_model" => setup(ed, None),
+        "s_range" => toggle_range(ed),
         _ => {}
     }
 }
@@ -164,6 +165,23 @@ pub fn setup(ed: &Rc<Editor>, then: Option<Rc<dyn Fn()>>) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Bereich
+
+/// Blaue und rote Marke ein- oder ausblenden. Neu: vom Abspielkopf bis zum Ende (oder alles, wenn er am Ende steht).
+fn toggle_range(ed: &Rc<Editor>) {
+    let (has, ph, end) = { let st = ed.st.borrow(); (st.project.speech_range.is_some(), st.playhead, st.project.duration()) };
+    if end <= 0.5 { ed.show_note("Im Projekt ist noch nichts, für das ein Bereich passt."); return; }
+    if has {
+        ed.edit(|p| p.speech_range = None);
+        ed.show_note("Bereich entfernt: Erkannt wird wieder alles.");
+    } else {
+        let a = if ph < end - 1.0 { ph } else { 0.0 };
+        ed.edit(|p| p.speech_range = Some((a, end)));
+        ed.show_note("Blaue Marke = Anfang, rote = Ende. Zieh sie oben in der Zeitleiste an die Stellen, an denen Text erkannt werden soll.");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Erkennen
 
 struct Run {
@@ -179,18 +197,71 @@ pub fn recognize(ed: &Rc<Editor>) {
         setup(ed, Some(Rc::new(move || recognize(&e))));
         return;
     };
-    let (sources, has_subs) = {
+    if sp::progress().is_some() { ed.show_note("Die Texterkennung läuft schon. Den Fortschritt siehst du oben in der Zeitleiste."); return; }
+    let (sources, has_subs, range) = {
         let st = ed.st.borrow();
-        (sp::sources(&st.project, &st.sel), st.project.clips.iter().any(sp::is_sub_clip))
+        let range = st.project.speech_range;
+        let has = st.project.clips.iter().filter(|c| sp::is_sub_clip(c)).any(|c| c.board.iter().any(|it| {
+            let t = c.start + crate::annot::board_item_time(c, it);
+            range.map(|(a, b)| t >= a && t < b).unwrap_or(true)
+        }));
+        (sp::sources(&st.project, &st.sel), has, range)
     };
     if sources.is_empty() { ed.show_note("In diesem Projekt gibt es noch keinen Clip mit Ton."); return; }
-    if !has_subs { start(ed, model, sources); return; }
     let Some(win) = ed.window() else { return };
-    let d = gtk::AlertDialog::builder().message("Untertitel neu erkennen?")
-        .detail("Die vorhandenen Untertitel werden durch neu erkannte ersetzt, deine Korrekturen daran gehen verloren. Rückgängig geht mit Strg+Z.")
-        .buttons(["Abbrechen", "Neu erkennen"]).cancel_button(0).default_button(1).modal(true).build();
+    let mut detail = String::from("Jetzt: läuft sofort mit der Hälfte der Kerne, du kannst weiterarbeiten.\nHeute Nacht: um 2 Uhr mit allen Kernen, der Rechner muss dann laufen. Beim nächsten Öffnen des Projekts stehen die Untertitel bereit.");
+    if has_subs {
+        let what = if range.is_some() { "Die Untertitel zwischen der blauen und der roten Marke werden" } else { "Die vorhandenen Untertitel werden" };
+        detail.push_str(&format!("\n\n{what} durch neu erkannte ersetzt, Korrekturen daran gehen verloren (Strg+Z macht es rückgängig)."));
+    }
+    let d = gtk::AlertDialog::builder().message("Wann soll der Text erkannt werden?").detail(detail)
+        .buttons(["Abbrechen", "Heute Nacht (2 Uhr)", "Jetzt erkennen"]).cancel_button(0).default_button(2).modal(true).build();
     let ed = ed.clone();
-    d.choose(Some(&win), gio::Cancellable::NONE, move |r| { if r == Ok(1) { start(&ed, model, sources); } });
+    d.choose(Some(&win), gio::Cancellable::NONE, move |r| match r {
+        Ok(2) => start(&ed, model, sources),
+        Ok(1) => night(&ed, range),
+        _ => {}
+    });
+}
+
+/// Für heute Nacht vormerken
+fn night(ed: &Rc<Editor>, range: Option<(f64, f64)>) {
+    ed.save();
+    let path = ed.st.borrow().path.clone();
+    if path.as_os_str().is_empty() { ed.show_note("Bitte das Projekt zuerst speichern, dann lässt es sich für die Nacht vormerken."); return; }
+    let sel_sources = {
+        let st = ed.st.borrow();
+        st.project.clips.iter().filter(|c| c.carries_audio() && st.sel.contains(&c.id)).map(|c| c.path.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    };
+    let job = sp::NightJob { project: path.to_string_lossy().to_string(), range, sources: sel_sources, ..Default::default() };
+    match sp::enqueue(job) {
+        Ok(()) => ed.show_note("Vorgemerkt für heute Nacht, 2 Uhr. Rechner bitte anlassen. Morgen beim Öffnen legt WS.Video die Untertitel an."),
+        Err(e) => { if let Some(w) = ed.window() { super::message(&w, "Vorgemerkt, aber ohne Zeitgeber", &e); } }
+    }
+}
+
+/// Nachts erkannte Projekte übernehmen: beim Öffnen und danach jede halbe Minute nachsehen
+pub fn watch(ed: &Rc<Editor>) {
+    let weak = Rc::downgrade(ed);
+    let check = move || -> bool {
+        let Some(ed) = weak.upgrade() else { return false };
+        let path = ed.st.borrow().path.to_string_lossy().to_string();
+        if path.is_empty() || sp::progress().is_some() { return true; }
+        let mut q = sp::load_queue();
+        let Some(i) = q.iter().position(|j| j.project == path && (j.state == "fertig" || j.state == "fehler")) else { return true };
+        let job = q.remove(i);
+        let _ = sp::save_queue(&q);
+        if job.state == "fehler" { ed.show_note(&format!("Die Texterkennung heute Nacht ging nicht: {}", job.note)); return true; }
+        let Some(model) = sp::current_model() else { return true };
+        ed.modify(false, |p| p.speech_range = job.range);
+        let sources = { let st = ed.st.borrow(); if job.sources.is_empty() { sp::sources(&st.project, &[]) } else { job.sources.clone() } };
+        // Der Text liegt schon bereit, die Erkennung ist damit sofort fertig
+        start(&ed, model, sources);
+        true
+    };
+    let c = Rc::new(check);
+    { let c = c.clone(); glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || { c(); }); }
+    glib::timeout_add_seconds_local(30, move || if c() { glib::ControlFlow::Continue } else { glib::ControlFlow::Break });
 }
 
 fn start(ed: &Rc<Editor>, model: PathBuf, sources: Vec<String>) {
@@ -198,38 +269,49 @@ fn start(ed: &Rc<Editor>, model: PathBuf, sources: Vec<String>) {
     ed.save();
     let Some((dlg, root)) = dialog(ed, "Text erkennen", 480) else { return };
     dlg.set_resizable(false);
+    // nicht modal: Während der Erkennung kann man weiterarbeiten, der Fortschritt steht auch in der Zeitleiste
+    dlg.set_modal(false);
+    let range = { let st = ed.st.borrow(); sp::work_range(&st.project, st.project.speech_range) };
+    if let Some((a, b)) = range { root.append(&wrap(&format!("Bereich {} bis {} (blaue und rote Marke).", crate::model::format_dur(a), crate::model::format_dur(b)), "ws-dim ws-small")); }
     let stage = wrap("Wird vorbereitet …", "");
     root.append(&stage);
     let progress = gtk::ProgressBar::new();
     root.append(&progress);
-    root.append(&wrap("Läuft auf deinem Rechner. Ein erkannter Ton wird gespeichert und beim nächsten Mal nicht noch einmal erkannt.", "ws-dim ws-small"));
+    root.append(&wrap(&format!("Läuft auf deinem Rechner mit {} von {} Kernen und niedriger Priorität, du kannst weiterarbeiten. Ein erkannter Ton wird gespeichert und nicht noch einmal erkannt.", sp::threads(), std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)), "ws-dim ws-small"));
     let buttons = hbox(8);
     buttons.set_halign(gtk::Align::End);
+    let b_hide = gtk::Button::with_label("Ausblenden");
+    b_hide.set_tooltip_text(Some("Fenster schließen, die Erkennung läuft weiter (Fortschritt oben in der Zeitleiste)"));
     let b_cancel = gtk::Button::with_label("Abbrechen");
+    buttons.append(&b_hide);
     buttons.append(&b_cancel);
     root.append(&buttons);
     let cancel = Arc::new(AtomicBool::new(false));
     { let (c, d) = (cancel.clone(), dlg.clone()); b_cancel.connect_clicked(move |_| { c.store(true, Ordering::Relaxed); d.close(); }); }
-    { let c = cancel.clone(); dlg.connect_close_request(move |_| { c.store(true, Ordering::Relaxed); glib::Propagation::Proceed }); }
+    { let d = dlg.clone(); b_hide.connect_clicked(move |_| d.set_visible(false)); }
     dlg.present();
+    sp::set_progress(Some(0.0));
+    let t0 = std::time::Instant::now();
+    crate::crashlog::note(&format!("Texterkennung gestartet: {} Quelle(n), Bereich {:?}, {} Threads", sources.len(), range, sp::threads()));
 
     let run = Arc::new(Mutex::new(Run { stage: String::new(), frac: 0.0, done: None }));
     let dir = base_dir(ed);
     let dict = sp::load_dict();
     let prompt = sp::prompt(&dict);
+    let wins = sp::source_windows(&ed.st.borrow().project, &sources, range);
     {
         let (run, cancel) = (run.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let n = sources.len();
+            let n = wins.len().max(1);
             let mut out = Vec::new();
-            for (i, src) in sources.iter().enumerate() {
+            for (i, (src, wa, wb)) in wins.iter().enumerate() {
                 let r2 = run.clone();
                 let stage: Arc<dyn Fn(&str, f64) + Send + Sync> = Arc::new(move |s: &str, f: f64| {
                     let mut g = r2.lock().unwrap();
                     if !s.is_empty() { g.stage = if n > 1 { format!("{s} ({} von {n})", i + 1) } else { s.to_string() }; }
                     g.frac = (i as f64 + f) / n as f64;
                 });
-                match sp::transcribe_file(&dir, src, &model, &prompt, stage, cancel.clone()) {
+                match sp::transcribe_file(&dir, src, (*wa, *wb), &model, &prompt, stage, cancel.clone()) {
                     Ok(t) => out.push(t),
                     Err(e) => { run.lock().unwrap().done = Some(Err(e)); return; }
                 }
@@ -242,23 +324,29 @@ fn start(ed: &Rc<Editor>, model: PathBuf, sources: Vec<String>) {
         let (s, f, done) = { let mut g = run.lock().unwrap(); (g.stage.clone(), g.frac, g.done.take()) };
         if !s.is_empty() { stage.set_text(&s); }
         progress.set_fraction(f);
+        let shown = (f * 100.0).round();
+        if sp::progress().map(|p| (p * 100.0).round() != shown).unwrap_or(true) { sp::set_progress(Some(f)); ed.timeline.queue_draw(); }
+        if !dlg.is_visible() && !cancel.load(Ordering::Relaxed) { ed.show_note(&format!("Texterkennung läuft: {shown:.0} %")); }
         let Some(done) = done else { return glib::ControlFlow::Continue };
+        sp::set_progress(None);
+        ed.timeline.queue_draw();
         dlg.close();
+        crate::crashlog::note(&format!("Texterkennung beendet nach {:.0} s: {}", t0.elapsed().as_secs_f64(), match &done { Ok(t) => format!("{} Wörter", t.iter().map(|x| x.words.len()).sum::<usize>()), Err(e) => e.clone() }));
         match done {
             Err(e) if e == "abgebrochen" => ed.show_note("Texterkennung abgebrochen."),
             Err(e) => { if let Some(w) = ed.window() { super::message(&w, "Text erkennen ging nicht", &e); } }
-            Ok(ts) => apply(&ed, &ts),
+            Ok(ts) => apply(&ed, &ts, range),
         }
         glib::ControlFlow::Break
     });
 }
 
 /// Erkannten Text als Untertitel ins Projekt legen, die Anleitung ergänzen und die Prüfliste zeigen
-fn apply(ed: &Rc<Editor>, ts: &[Transcript]) {
-    let lines = { let st = ed.st.borrow(); sp::make_lines(&sp::timeline_words(&st.project, ts), 42) };
+fn apply(ed: &Rc<Editor>, ts: &[Transcript], range: Option<(f64, f64)>) {
+    let lines = { let st = ed.st.borrow(); sp::make_lines(&sp::timeline_words_in(&st.project, ts, range), 42) };
     if lines.is_empty() { ed.show_note("Im Ton wurde keine Sprache erkannt."); return; }
     let mut id = None;
-    ed.edit(|p| { id = sp::put_subtitles(p, &lines); });
+    ed.edit(|p| { id = sp::put_subtitles_in(p, &lines, range); });
     // Schritt-Anleitung der Aufnahme: neue Fassung mit dem Gesagten unter jedem Bild
     let dir = ed.project_dir();
     let mut guide = String::new();
@@ -271,7 +359,7 @@ fn apply(ed: &Rc<Editor>, ts: &[Transcript]) {
     }
     let n = sp::review(&ed.st.borrow().project, &sp::load_dict()).len();
     ed.select(id, false);
-    let check = if n == 0 { " Keine Stelle zur Prüfung.".to_string() } else { format!(" {n} Stellen zur Prüfung.") };
+    let check = if n == 0 { " Keine Stelle zur Prüfung.".to_string() } else { format!(" {n} {} zur Prüfung.", if n == 1 { "Stelle" } else { "Stellen" }) };
     ed.show_note(&format!("{} Untertitel angelegt.{check}{guide}", lines.len()));
     if n > 0 { review(ed); }
 }
@@ -323,7 +411,7 @@ pub fn review(ed: &Rc<Editor>) {
             head.set_text(&if found.is_empty() {
                 "Alles geprüft. Es gibt keine unsicheren Stellen mehr.".to_string()
             } else {
-                format!("{} Stellen. Orange markiert ist das Wort, um das es geht. „Übernehmen“ schreibt den Text aus dem Feld in den Untertitel, „Passt so“ lässt ihn, wie er ist. Ein Klick auf die Zeile springt zur Stelle.", found.len())
+                format!("{} {}. Orange markiert ist das Wort, um das es geht. „Übernehmen“ schreibt den Text aus dem Feld in den Untertitel, „Passt so“ lässt ihn, wie er ist. Ein Klick auf die Zeile springt zur Stelle.", found.len(), if found.len() == 1 { "Stelle" } else { "Stellen" })
             });
             for f in found {
                 let row = vbox(6);

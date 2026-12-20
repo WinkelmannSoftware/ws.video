@@ -103,6 +103,14 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.25.2
+
+- **Bereich für die Texterkennung:** In der Zeitleiste gibt es zum grünen Abspielkopf eine neonblaue Anfangs- und eine neonrote Endmarke. Links auf der Seite „Sprache“: „Bereich festlegen / entfernen“ setzt sie (Anfang am Abspielkopf), danach oben am Lineal ziehen. Erkannt und ersetzt wird nur zwischen den Marken. Liegt eine Marke mitten in einem Untertitel, wird dieser ganz neu erkannt.
+- **Jetzt oder heute Nacht:** Bei jedem „Text erkennen“ fragt WS.Video: „Jetzt erkennen“ (halbe Kerne, du kannst weiterarbeiten) oder „Heute Nacht (2 Uhr)“ mit allen Kernen. Der Rechner muss dafür laufen. Beim nächsten Öffnen des Projekts stehen die Untertitel bereit.
+- **Fortschritt:** im Fenster „Text erkennen“ und als Balken oben am Lineal. Das Fenster lässt sich ausblenden, WS.Video bleibt bedienbar.
+- Viele Untertitel auf einmal bremsen die Oberfläche nicht mehr (jede Zeile wird nur noch um den Text herum gezeichnet).
+- Nachtlauf von Hand starten: `ws-video --nachts`. Zeitplan ansehen: `systemctl --user list-timers ws-video-nachts.timer`.
+
 ## Neu in 0.25.1
 
 - Die Texterkennung nutzt höchstens die Hälfte der Prozessorkerne (etwa 50 % Last) und läuft mit niedrigerer Priorität, damit der Rechner bedienbar bleibt. Anders einstellen: `WS_WHISPER_THREADS=4 ws-video`.

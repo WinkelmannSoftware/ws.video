@@ -528,6 +528,7 @@ impl Editor {
 
         action_page("speech", "Sprache", "Erkennt, was du sagst, ganz ohne Netz. Daraus werden Untertitel: jede Zeile ein eigenes Element wie auf dem Whiteboard, mit dem Text-Werkzeug zu korrigieren. Mit Auswahl nur der Ton der ausgewählten Clips, sonst das Mikrofon.", &[
             ("mic", "Text erkennen und Untertitel anlegen", "s_recognize"),
+            ("crop", "Bereich festlegen / entfernen (blaue und rote Marke)", "s_range"),
             ("eye", "Untertitel prüfen (unsichere Wörter)", "s_review"),
             ("text", "Wörterbuch …", "s_dict"),
             ("export", "Untertitel speichern (SRT, VTT) …", "s_export"),
@@ -907,6 +908,7 @@ impl Editor {
                 glib::ControlFlow::Break
             });
         }
+        super::sprache::watch(&ed);
         Ok(ed)
     }
 

@@ -223,6 +223,15 @@ fn text_bbox(st: &Value) -> Option<[f64; 4]> {
     Some([ox / w - px / w, oy / h - py / h, (tw + px * 2.0) / w, (th + py * 2.0) / h])
 }
 
+/// Umriss eines Textes in Pixeln für eine Fläche `w`×`h` (für das schnelle Zeichnen einzelner Elemente)
+pub fn text_bbox_px(st: &Value, w: f64, h: f64) -> Option<[f64; 4]> {
+    if fs(st, "type") != "text" { return None; }
+    let old = AREA_PX.with(|a| a.replace((w, h)));
+    let b = text_bbox(st);
+    AREA_PX.with(|a| a.set(old));
+    b.map(|b| [b[0] * w, b[1] * h, b[2] * w, b[3] * h])
+}
+
 /// Linke obere Ecke eines Textes in Pixeln. `pos` ist sonst die linke obere Ecke; mit `"anchor": "bc"`
 /// (Untertitel) die Mitte der Unterkante, damit der Text beim Korrigieren mittig bleibt.
 fn text_origin(st: &Value, p: (f64, f64), tw: f64, th: f64, w: f64, h: f64) -> (f64, f64) {

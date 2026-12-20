@@ -599,6 +599,9 @@ pub struct Project {
     /// Marken auf der Zeitleiste (Kapitel, Hinweise für den Schnitt)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<Mark>,
+    /// Bereich für die Texterkennung (blaue und rote Marke auf der Zeitleiste), None = alles
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speech_range: Option<(f64, f64)>,
 }
 
 /// Marke auf der Zeitleiste. `cut` = Hinweis für den Schnitt (erscheint nicht als Kapitel).
@@ -626,6 +629,7 @@ impl Default for Project {
             next_id: 1,
             wsrec: None,
             marks: Vec::new(),
+            speech_range: None,
         };
         p.add_track("Spur 1");
         p.add_track("Spur 2");

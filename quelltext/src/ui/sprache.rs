@@ -18,6 +18,8 @@ pub fn action(ed: &Rc<Editor>, a: &str) {
         "s_export" => export(ed),
         "s_model" => setup(ed, None),
         "s_range" => toggle_range(ed),
+        "s_md" => save_md(ed),
+        "s_ai" => suggest(ed),
         _ => {}
     }
 }
@@ -574,4 +576,130 @@ pub fn export(ed: &Rc<Editor>) {
             Err(e) => { if let Some(w) = ed.window() { super::message(&w, "Untertitel nicht gespeichert", &e.to_string()); } }
         }
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Text als Markdown, Vorschläge für YouTube
+
+fn open_path(p: &std::path::Path) {
+    let _ = gio::AppInfo::launch_default_for_uri(&crate::engine::path_uri(&p.to_string_lossy()), gio::AppLaunchContext::NONE);
+}
+
+fn save_md(ed: &Rc<Editor>) {
+    ed.save();
+    let res = { let st = ed.st.borrow(); crate::ki::write_transcript(&st.project, &base_dir(ed)) };
+    match res {
+        Ok(path) => { ed.show_note(&format!("Text gespeichert: text/{}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())); open_path(&path); }
+        Err(e) => ed.show_note(&e),
+    }
+}
+
+fn suggest(ed: &Rc<Editor>) {
+    if sp::subtitle_lines(&ed.st.borrow().project).is_empty() { ed.show_note("Noch keine Untertitel. Zuerst „Text erkennen“."); return; }
+    ed.save();
+    let Some((dlg, root)) = dialog(ed, "Titel, Beschreibung und Vorschaubilder", 560) else { return };
+    dlg.set_modal(false);
+    let settings = crate::settings::Settings::load();
+    let models = crate::ki::ollama_models();
+    let model = models.as_ref().ok().and_then(|m| crate::ki::pick_model(m, &settings.ai_model));
+    root.append(&wrap("Aus deinem gesprochenen Text entstehen zwei Dateien im Projektordner unter text/: der ganze Text als Markdown und Vorschläge mit 3 Titeln, 3 Beschreibungen (mit Kapiteln) und Suchbegriffen. Dazu 3 Vorschaubilder aus deinem Video mit einer Frage als Überschrift, je mit neongrünem und neonblauem Rahmen.", ""));
+    let status = match (&models, &model) {
+        (Err(_), _) => format!("Die lokale KI (Ollama) läuft nicht. Dann entsteht eine fertige Anfrage, die du in Claude oder ChatGPT einfügst. Einrichten im Terminal:\nsudo pacman -S ollama && sudo systemctl enable --now ollama && ollama pull {}", crate::ki::MODEL_HINT),
+        (Ok(_), None) => format!("Ollama läuft, hat aber noch kein Modell. Im Terminal: ollama pull {}", crate::ki::MODEL_HINT),
+        (Ok(_), Some(m)) => format!("Lokale KI: {m}. Läuft komplett auf deinem Rechner und dauert ein paar Minuten, du kannst weiterarbeiten."),
+    };
+    let (status, cmd) = match status.split_once('\n') { Some((a, b)) => (a.to_string(), Some(b.to_string())), None => (status, None) };
+    root.append(&wrap(&status, "ws-dim ws-small"));
+    if let Some(cmd) = cmd {
+        let e = gtk::Entry::new();
+        e.set_text(&cmd);
+        e.set_editable(false);
+        root.append(&e);
+    }
+    let search = gtk::CheckButton::new();
+    search.set_active(settings.ai_search);
+    let row = hbox(8);
+    row.append(&search);
+    let sl = wrap("Echte Suchbegriffe dazunehmen (YouTube-Suchvorschläge). Dafür gehen nur ein paar Stichwörter an Google.", "");
+    sl.set_hexpand(true);
+    row.append(&sl);
+    { let search = search.clone(); let g = gtk::GestureClick::new(); g.connect_released(move |_, _, _, _| if search.is_sensitive() { search.set_active(!search.is_active()); }); sl.add_controller(g); }
+    root.append(&row);
+    let stage = wrap("", "");
+    stage.set_selectable(true);
+    root.append(&stage);
+    let spinner = gtk::Spinner::new();
+    root.append(&spinner);
+    let buttons = hbox(8);
+    buttons.set_halign(gtk::Align::End);
+    let b_folder = gtk::Button::with_label("Ordner öffnen");
+    let b_copy = gtk::Button::with_label("Anfrage kopieren (für Claude/ChatGPT)");
+    let b_go = gtk::Button::with_label(if model.is_some() { "Vorschläge erstellen" } else { "Anfrage erstellen" });
+    b_go.add_css_class("ws-primary");
+    b_copy.set_visible(false);
+    buttons.append(&b_folder);
+    buttons.append(&b_copy);
+    buttons.append(&b_go);
+    root.append(&buttons);
+    let dir = base_dir(ed);
+    { let td = crate::ki::text_dir(&dir); b_folder.connect_clicked(move |_| { let _ = std::fs::create_dir_all(&td); open_path(&td); }); }
+    let request: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new(None));
+    {
+        let request = request.clone();
+        let dlg = dlg.clone();
+        b_copy.connect_clicked(move |_| {
+            if let Some(text) = request.borrow().as_ref().and_then(|p| std::fs::read_to_string(p).ok()) { dlg.clipboard().set_text(&text); }
+        });
+    }
+    {
+        let ed = ed.clone();
+        let (stage, spinner, b_copy, search) = (stage.clone(), spinner.clone(), b_copy.clone(), search.clone());
+        let wanted = settings.ai_model.clone();
+        b_go.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            search.set_sensitive(false);
+            spinner.start();
+            let with_search = search.is_active();
+            let mut s = crate::settings::Settings::load();
+            if s.ai_search != with_search { s.ai_search = with_search; s.save(); }
+            let project = ed.st.borrow().project.clone();
+            let (dir, wanted) = (dir.clone(), wanted.clone());
+            let msg: Arc<Mutex<String>> = Arc::new(Mutex::new("Wird vorbereitet …".into()));
+            let done: Arc<Mutex<Option<Result<crate::ki::Result_, String>>>> = Arc::new(Mutex::new(None));
+            {
+                let (msg, done) = (msg.clone(), done.clone());
+                std::thread::spawn(move || {
+                    crate::crashlog::note("KI-Vorschläge gestartet");
+                    let m2 = msg.clone();
+                    let r = crate::ki::run(&project, &dir, with_search, &wanted, &move |t: &str| { *m2.lock().unwrap() = t.to_string(); });
+                    crate::crashlog::note(&format!("KI-Vorschläge beendet: {}", if r.is_ok() { "ok" } else { "Fehler" }));
+                    *done.lock().unwrap() = Some(r);
+                });
+            }
+            let (stage, spinner, b_copy, request, b) = (stage.clone(), spinner.clone(), b_copy.clone(), request.clone(), b.clone());
+            glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
+                let Some(r) = done.lock().unwrap().take() else { stage.set_text(&msg.lock().unwrap()); return glib::ControlFlow::Continue };
+                spinner.stop();
+                b.set_sensitive(true);
+                b.set_label("Noch einmal");
+                match r {
+                    Ok(r) => {
+                        *request.borrow_mut() = Some(r.request.clone());
+                        b_copy.set_visible(true);
+                        let mut t = String::from("Fertig. Im Ordner text/:\n• ");
+                        t.push_str(&r.text_md.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+                        if let Some(f) = &r.suggestions { t.push_str(&format!("\n• {}", f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())); }
+                        if !r.thumbs.is_empty() { t.push_str(&format!("\n• {} Vorschaubilder (vorschaubild-…png)", r.thumbs.len())); }
+                        t.push_str(&format!("\n• {} (zum Einfügen in Claude oder ChatGPT)", r.request.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                        if !r.note.is_empty() { t.push_str(&format!("\n\n{}", r.note)); }
+                        stage.set_text(&t);
+                        if let Some(f) = &r.suggestions { open_path(f); }
+                    }
+                    Err(e) => stage.set_text(&format!("Das ging nicht: {e}")),
+                }
+                glib::ControlFlow::Break
+            });
+        });
+    }
+    dlg.present();
 }

@@ -59,12 +59,18 @@ pub struct Settings {
     pub ed_bottom: i32,
     /// Spracherkennung: eingebundene oder heruntergeladene Modelldatei (leer = im Modellordner suchen)
     pub speech_model: String,
+    /// lokale KI (Ollama): Modellname, leer = automatisch wählen
+    pub ai_model: String,
+    /// YouTube-Suchvorschläge in die Anfrage nehmen
+    pub ai_search: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             speech_model: String::new(),
+            ai_model: String::new(),
+            ai_search: true,
             recent: Vec::new(),
             rec_screen: true,
             rec_camera: false,

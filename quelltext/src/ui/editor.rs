@@ -532,6 +532,8 @@ impl Editor {
             ("eye", "Untertitel prüfen (unsichere Wörter)", "s_review"),
             ("text", "Wörterbuch …", "s_dict"),
             ("export", "Untertitel speichern (SRT, VTT) …", "s_export"),
+            ("save", "Text als Markdown speichern", "s_md"),
+            ("wand", "Titel, Beschreibung und Vorschaubilder (KI) …", "s_ai"),
             ("import", "Spracherkennung einrichten …", "s_model"),
         ]);
 

@@ -103,6 +103,18 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.0: Text als Markdown, Vorschläge für YouTube, Vorschaubilder
+
+Links „Sprache und Untertitel“ (Mikrofon-Symbol):
+
+- **Text als Markdown speichern:** der ganze gesprochene Text mit deinen Korrekturen, in Absätzen mit Zeitmarke, als `text/<Projekt>-text.md`.
+- **Titel, Beschreibung und Vorschaubilder (KI):** Die lokale KI (Ollama) schreibt `text/<Projekt>-vorschlaege.md` mit 3 Titeln, 3 Beschreibungen (mit YouTube-Kapiteln und Hashtags) und Suchbegriffen. Dazu entstehen 3 Vorschaubilder (1280×720) aus deinem Video mit einer Frage als Überschrift, je mit neongrünem und neonblauem Rahmen (`vorschaubild-1-gruen.png` …).
+- **Echte Suchbegriffe:** Auf Wunsch holt WS.Video die YouTube-Suchvorschläge zu den Stichwörtern des Videos und gibt sie der KI mit. Dafür gehen nur die Stichwörter an Google.
+- **Ohne Ollama:** Es entsteht `text/<Projekt>-ki-anfrage.md`. „Anfrage kopieren“ und in Claude oder ChatGPT einfügen.
+- Ollama einrichten: `sudo pacman -S ollama && sudo systemctl enable --now ollama && ollama pull gemma3:12b`
+- YouTube Studio › „Testen und vergleichen“ testet bis zu drei Titel und/oder Vorschaubilder, Beschreibungen nicht.
+- Ohne Oberfläche: `ws-video --text-md projekt.wsvideo`, `ws-video --vorschlaege projekt.wsvideo suche`
+
 ## Neu in 0.25.2
 
 - **Bereich für die Texterkennung:** In der Zeitleiste gibt es zum grünen Abspielkopf eine neonblaue Anfangs- und eine neonrote Endmarke. Links auf der Seite „Sprache“: „Bereich festlegen / entfernen“ setzt sie (Anfang am Abspielkopf), danach oben am Lineal ziehen. Erkannt und ersetzt wird nur zwischen den Marken. Liegt eine Marke mitten in einem Untertitel, wird dieser ganz neu erkannt.

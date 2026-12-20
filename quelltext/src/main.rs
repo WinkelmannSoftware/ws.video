@@ -8,6 +8,7 @@ mod elements;
 mod engine;
 mod model;
 mod fonts;
+mod ki;
 mod kuerzel;
 mod ops;
 mod recorder;
@@ -107,6 +108,29 @@ fn main() -> anyhow::Result<()> {
         // vorgemerkte Texterkennung (vom systemd-Zeitgeber um 2 Uhr gestartet)
         let (ok, bad) = sprache::run_night(&|s| println!("{s}"));
         println!("Nachtlauf: {ok} erledigt, {bad} mit Fehler");
+        return Ok(());
+    }
+    if args.len() >= 3 && (args[1] == "--text-md" || args[1] == "--vorschlaege") {
+        // ws-video --text-md projekt.wsvideo: gesprochenen Text als Markdown speichern
+        // ws-video --vorschlaege projekt.wsvideo [suche]: dazu Titel, Beschreibungen und Vorschaubilder von der lokalen KI
+        let path = std::fs::canonicalize(&args[2])?;
+        let p = model::Project::load(&path)?;
+        let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        if args[1] == "--text-md" {
+            match ki::write_transcript(&p, &dir) { Ok(f) => println!("{}", f.display()), Err(e) => { eprintln!("{e}"); std::process::exit(1); } }
+            return Ok(());
+        }
+        let search = args.get(3).map(|a| a == "suche").unwrap_or(false);
+        match ki::run(&p, &dir, search, &settings::Settings::load().ai_model, &|s| println!("{s}")) {
+            Ok(r) => {
+                println!("Text:      {}", r.text_md.display());
+                println!("Anfrage:   {}", r.request.display());
+                if let Some(f) = &r.suggestions { println!("Vorschläge ({}): {}", r.model.clone().unwrap_or_default(), f.display()); }
+                for t in &r.thumbs { println!("Bild:      {}", t.display()); }
+                if !r.note.is_empty() { println!("{}", r.note); }
+            }
+            Err(e) => { eprintln!("Fehler: {e}"); std::process::exit(1); }
+        }
         return Ok(());
     }
     if args.len() >= 4 && args[1] == "--untertitel-export" {
@@ -400,7 +424,7 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--kuerzel-einrichten") { std::process::exit(kuerzel::setup()); }
     if args.iter().any(|a| a == "--kuerzel-entfernen") { std::process::exit(kuerzel::remove()); }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --sprachmodell-laden [voll]     Modell für die Spracherkennung laden (574 MB, voll: 1,6 GB)\n  ws-video --text-erkennen projekt.wsvideo\n                                          Sprache erkennen und Untertitel anlegen, ohne Oberfläche\n  ws-video --untertitel-export projekt.wsvideo ziel.srt|ziel.vtt\n                                          Untertitel als Datei speichern (SRT für YouTube)\n  ws-video --nachts                       vorgemerkte Texterkennung jetzt ausführen (sonst nachts um 2 Uhr)\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
+        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --sprachmodell-laden [voll]     Modell für die Spracherkennung laden (574 MB, voll: 1,6 GB)\n  ws-video --text-erkennen projekt.wsvideo\n                                          Sprache erkennen und Untertitel anlegen, ohne Oberfläche\n  ws-video --untertitel-export projekt.wsvideo ziel.srt|ziel.vtt\n                                          Untertitel als Datei speichern (SRT für YouTube)\n  ws-video --text-md projekt.wsvideo       gesprochenen Text als Markdown speichern (projekt/text/)\n  ws-video --vorschlaege projekt.wsvideo [suche]\n                                          3 Titel, 3 Beschreibungen und Vorschaubilder von der lokalen KI (Ollama)\n  ws-video --nachts                       vorgemerkte Texterkennung jetzt ausführen (sonst nachts um 2 Uhr)\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
         return Ok(());
     }
     gtk::init()?;

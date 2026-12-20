@@ -103,6 +103,50 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.1: Artikel für die Webseite
+
+- **Artikel für die Webseite (KI):** Seite „Sprache“. Die lokale KI schreibt aus deinem gesprochenen Text einen persönlichen Artikel in Ich-Form: welches Problem du hattest und wie du es Schritt für Schritt gelöst hast, mit Zwischenüberschriften, Befehlen in Codeblöcken und Fazit. Ergebnis: `text/<Projekt>-artikel.md` mit Vorspann (Titel, Beschreibung für Suchmaschinen, Adresse, Datum), dazu `text/artikel-bilder/` mit Titelbild (neongrüner Rahmen) und einem Bild aus der Aufnahme je Abschnitt.
+- **Ohne YouTube-Sprache:** „auf meinem Kanal“ wird „auf meiner Webseite“, „in diesem Video“ wird „in diesem Artikel“, Zuschauer werden Leser. Die Liste kannst du selbst erweitern: Knopf „Ersetzungen …“ oder `~/.config/ws-video/webseite-ersetzen.txt` (eine Zeile je Ersetzung: `gesagt => im Artikel`).
+- Ohne Ollama entsteht `text/<Projekt>-artikel-anfrage.md` zum Einfügen in Claude oder ChatGPT. Im Terminal: `ws-video --artikel projekt.wsvideo`
+
+## Neu in 0.26.0: Text als Markdown, Vorschläge für YouTube, Vorschaubilder
+
+Links „Sprache und Untertitel“ (Mikrofon-Symbol):
+
+- **Text als Markdown speichern:** der ganze gesprochene Text mit deinen Korrekturen, in Absätzen mit Zeitmarke, als `text/<Projekt>-text.md`.
+- **Titel, Beschreibung und Vorschaubilder (KI):** Die lokale KI (Ollama) schreibt `text/<Projekt>-vorschlaege.md` mit 3 Titeln, 3 Beschreibungen (mit YouTube-Kapiteln und Hashtags) und Suchbegriffen. Dazu entstehen 3 Vorschaubilder (1280×720) aus deinem Video mit einer Frage als Überschrift, je mit neongrünem und neonblauem Rahmen (`vorschaubild-1-gruen.png` …).
+- **Echte Suchbegriffe:** Auf Wunsch holt WS.Video die YouTube-Suchvorschläge zu den Stichwörtern des Videos und gibt sie der KI mit. Dafür gehen nur die Stichwörter an Google.
+- **Ohne Ollama:** Es entsteht `text/<Projekt>-ki-anfrage.md`. „Anfrage kopieren“ und in Claude oder ChatGPT einfügen.
+- Ollama einrichten: `sudo pacman -S ollama && sudo systemctl enable --now ollama && ollama pull gemma3:12b`
+- YouTube Studio › „Testen und vergleichen“ testet bis zu drei Titel und/oder Vorschaubilder, Beschreibungen nicht.
+- Ohne Oberfläche: `ws-video --text-md projekt.wsvideo`, `ws-video --vorschlaege projekt.wsvideo suche`
+
+## Neu in 0.25.2
+
+- **Bereich für die Texterkennung:** In der Zeitleiste gibt es zum grünen Abspielkopf eine neonblaue Anfangs- und eine neonrote Endmarke. Links auf der Seite „Sprache“: „Bereich festlegen / entfernen“ setzt sie (Anfang am Abspielkopf), danach oben am Lineal ziehen. Erkannt und ersetzt wird nur zwischen den Marken. Liegt eine Marke mitten in einem Untertitel, wird dieser ganz neu erkannt.
+- **Jetzt oder heute Nacht:** Bei jedem „Text erkennen“ fragt WS.Video: „Jetzt erkennen“ (halbe Kerne, du kannst weiterarbeiten) oder „Heute Nacht (2 Uhr)“ mit allen Kernen. Der Rechner muss dafür laufen. Beim nächsten Öffnen des Projekts stehen die Untertitel bereit.
+- **Fortschritt:** im Fenster „Text erkennen“ und als Balken oben am Lineal. Das Fenster lässt sich ausblenden, WS.Video bleibt bedienbar.
+- Viele Untertitel auf einmal bremsen die Oberfläche nicht mehr (jede Zeile wird nur noch um den Text herum gezeichnet).
+- Nachtlauf von Hand starten: `ws-video --nachts`. Zeitplan ansehen: `systemctl --user list-timers ws-video-nachts.timer`.
+
+## Neu in 0.25.1
+
+- Die Texterkennung nutzt höchstens die Hälfte der Prozessorkerne (etwa 50 % Last) und läuft mit niedrigerer Priorität, damit der Rechner bedienbar bleibt. Anders einstellen: `WS_WHISPER_THREADS=4 ws-video`.
+
+## Neu in 0.25.0: Sprache erkennen, Untertitel, Anleitung mit Text
+
+Links das Mikrofon-Symbol „Sprache und Untertitel“:
+
+- **Text erkennen und Untertitel anlegen:** WS.Video schreibt mit, was du sagst (whisper.cpp mit dem Modell large-v3-turbo-german, komplett auf deinem Rechner). Beim ersten Mal fragt es nach dem Modell: herunterladen (574 MB, empfohlen, oder 1,6 GB) oder eine vorhandene Datei einbinden. Im Terminal geht das auch mit `ws-video --sprachmodell-laden`.
+- **Untertitel wie die Whiteboard-Elemente:** Spur „Untertitel“ ganz oben, jede Zeile ein eigener Balken. Ziehen verschiebt, Kanten ändern Beginn und Ende. Doppelklick, dann mit dem Text-Werkzeug in den Untertitel klicken korrigiert ihn, er bleibt dabei mittig.
+- **Geschnittenes passt:** Erkannt wird die ganze Tondatei, die Untertitel richten sich nach den Clips. Weggeschnittenes fehlt, Verschobenes rückt mit.
+- **Untertitel prüfen:** Unsicher erkannte Wörter und Wörter, die einem Begriff im Wörterbuch ähneln („Hyperland“ → „Hyprland“), kommen in eine Liste. Je Stelle: Anhören, Übernehmen, Passt so, Ins Wörterbuch. Nichts wird ohne dich geändert.
+- **Wörterbuch:** ein Begriff je Zeile (`~/.config/ws-video/woerterbuch.txt`). Die Erkennung bekommt die Begriffe als Vorgabe.
+- **Untertitel speichern:** SRT (YouTube) oder VTT (Webseiten).
+- **Schritt-Anleitung mit Text:** Gibt es zur Aufnahme eine Anleitung, entsteht eine neue Fassung, in der unter jedem Bild steht, was du dabei gesagt hast. Korrekturen aus der Prüfliste werden dort mit übernommen.
+- Der erkannte Text liegt im Projekt unter `text/` (JSON mit Zeit je Wort und als lesbare TXT-Datei) und wird nicht doppelt erkannt.
+- Ohne Oberfläche: `ws-video --text-erkennen projekt.wsvideo`, `ws-video --untertitel-export projekt.wsvideo ziel.srt`
+
 ## Neu in 0.9.1
 
 **Zweite Kamera.** Im Aufnahmefenster gibt es jetzt die Karte „Kamera 2“. Damit lässt sich neben der Kamera,

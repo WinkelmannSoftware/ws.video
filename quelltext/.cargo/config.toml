@@ -1,0 +1,8 @@
+# whisper.cpp nicht nur für den Bau-Rechner optimieren: läuft auf jedem x86-64 mit AVX2 (Intel ab 2013, AMD ab 2015)
+[env]
+GGML_NATIVE = "OFF"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"

@@ -896,7 +896,7 @@ thread_local! {
 /// Ein Whiteboard-Element auf eine Tafel der Größe `bw` × `bh` zeichnen (genau wie die Zeichenebene),
 /// auf den sichtbaren Teil zuschneiden und als PNG ablegen. Liefert Pfad und Rechteck in Tafelpixeln.
 pub fn board_item(st: &serde_json::Value, bw: f64, bh: f64) -> Option<(String, [f64; 4])> {
-    let key = format!("b1|{st}|{bw:.0}x{bh:.0}|{}", FONT_GEN.load(std::sync::atomic::Ordering::Relaxed));
+    let key = format!("b2|{st}|{bw:.0}x{bh:.0}|{}", FONT_GEN.load(std::sync::atomic::Ordering::Relaxed));
     let hk = hash_str(&key);
     if let Some(v) = BOARD_ITEMS.with(|m| m.borrow().get(&hk).cloned()) { return v; }
     let path = cache_dir().join(format!("b{hk:016x}.png"));
@@ -908,10 +908,22 @@ pub fn board_item(st: &serde_json::Value, bw: f64, bh: f64) -> Option<(String, [
                 if v.len() == 4 { return Some((path.to_string_lossy().to_string(), [v[0], v[1], v[2], v[3]])); }
             }
         }
-        let (w, h) = (bw.ceil().max(1.0) as i32, bh.ceil().max(1.0) as i32);
+        // Text (vor allem viele Untertitel): nur den Bereich um den Text zeichnen statt der ganzen Fläche
+        let (ox, oy, w, h) = match crate::whiteboard::text_bbox_px(st, bw, bh) {
+            Some(b) => {
+                let m = (bh * 0.02).max(8.0);
+                let x0 = (b[0] - m).floor().max(0.0);
+                let y0 = (b[1] - m).floor().max(0.0);
+                let x1 = (b[0] + b[2] + m).ceil().min(bw.ceil());
+                let y1 = (b[1] + b[3] + m).ceil().min(bh.ceil());
+                (x0 as i32, y0 as i32, ((x1 - x0) as i32).max(1), ((y1 - y0) as i32).max(1))
+            }
+            None => (0, 0, bw.ceil().max(1.0) as i32, bh.ceil().max(1.0) as i32),
+        };
         let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).ok()?;
         {
             let cr = cairo::Context::new(&surf).ok()?;
+            cr.translate(-ox as f64, -oy as f64);
             crate::whiteboard::draw_object(&cr, st, bw, bh);
         }
         surf.flush();
@@ -942,6 +954,7 @@ pub fn board_item(st: &serde_json::Value, bw: f64, bh: f64) -> Option<(String, [
         }
         let mut f = std::fs::File::create(&path).ok()?;
         out.write_to_png(&mut f).ok()?;
+        let (x0, y0) = (x0 + ox, y0 + oy);
         let _ = std::fs::write(&meta, format!("{x0} {y0} {cw} {ch}"));
         Some((path.to_string_lossy().to_string(), [x0 as f64, y0 as f64, cw as f64, ch as f64]))
     })();
@@ -1105,6 +1118,8 @@ pub fn board_item_label(st: &serde_json::Value) -> String {
         "pen" => if parse_color(&s("color")).3 < 0.95 { "Neonstift".into() } else { "Stift".into() },
         "marker" => format!("Nummer {}", s("label")).trim().to_string(),
         "icon" => format!("Symbol: {}", crate::sop::label(&s("icon")).unwrap_or("?")),
+        // Untertitel: nur der Text, damit man in der Zeitleiste mitlesen kann
+        "text" if st.get("sub").and_then(|v| v.as_bool()).unwrap_or(false) => { let t = first(&s("text")); if t.is_empty() { "Untertitel".into() } else { t } }
         "text" => { let t = first(&s("text")); if t.is_empty() { "Text".into() } else { format!("Text: {t}") } }
         "card" => { let t = crate::annot::card_parse(&s("text")).title; if t.is_empty() { "Projektkarte".into() } else { format!("Projektkarte: {t}") } }
         "blur" => "Weichzeichner".into(),

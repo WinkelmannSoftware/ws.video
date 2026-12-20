@@ -8,12 +8,14 @@ mod elements;
 mod engine;
 mod model;
 mod fonts;
+mod ki;
 mod kuerzel;
 mod ops;
 mod recorder;
 mod selbst;
 mod settings;
 mod sop;
+mod sprache;
 mod ui;
 mod whiteboard;
 mod wsrec;
@@ -70,6 +72,96 @@ fn main() -> anyhow::Result<()> {
                 Some(Err(e)) => { anyhow::bail!("Export fehlgeschlagen: {e}"); }
                 None => std::thread::sleep(std::time::Duration::from_millis(100)),
             }
+        }
+        return Ok(());
+    }
+    if args.len() >= 3 && args[1] == "--text-erkennen" {
+        // ws-video --text-erkennen projekt.wsvideo: Sprache erkennen, Untertitel ins Projekt, Prüfliste ausgeben
+        let path = std::fs::canonicalize(&args[2])?;
+        let path = path.as_path();
+        let mut p = model::Project::load(path)?;
+        let model = sprache::current_model().ok_or_else(|| anyhow::anyhow!("Kein Sprachmodell. Erst: ws-video --sprachmodell-laden"))?;
+        let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        let dict = sprache::load_dict();
+        let prompt = sprache::prompt(&dict);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut ts = Vec::new();
+        let t0 = std::time::Instant::now();
+        for (src, wa, wb) in sprache::source_windows(&p, &sprache::sources(&p, &[]), sprache::work_range(&p, p.speech_range)) {
+            let stage: std::sync::Arc<dyn Fn(&str, f64) + Send + Sync> = std::sync::Arc::new(|s: &str, f: f64| { if !s.is_empty() { println!("{s}"); } else if (f * 100.0) as i32 % 10 == 0 { eprint!("\r{:.0} %", f * 100.0); } });
+            ts.push(sprache::transcribe_file(&dir, &src, (wa, wb), &model, &prompt, stage, cancel.clone()).map_err(|e| anyhow::anyhow!(e))?);
+        }
+        eprintln!();
+        let lines = sprache::make_lines(&sprache::timeline_words_in(&p, &ts, sprache::work_range(&p, p.speech_range)), 42);
+        let range = sprache::work_range(&p, p.speech_range);
+        sprache::put_subtitles_in(&mut p, &lines, range);
+        p.save(path)?;
+        if let Some(mic) = ts.iter().find(|t| t.source.ends_with("mikrofon.mka")) {
+            if let Ok(Some(f)) = anleitung::with_speech(&dir, &mic.words, None) { println!("Anleitung mit Text: {}", f.display()); }
+        }
+        println!("fertig in {:.1} s: {} Untertitel", t0.elapsed().as_secs_f64(), lines.len());
+        for l in &lines { println!("  {:>7.2}–{:<7.2} {}", l.a, l.b, l.text); }
+        for f in sprache::review(&p, &dict) { println!("Prüfen bei {:.1} s: „{}“ {}", f.t, f.word, f.suggestion.map(|s| format!("→ „{s}“")).unwrap_or_else(|| "(unsicher)".into())); }
+        return Ok(());
+    }
+    if args.len() >= 2 && args[1] == "--nachts" {
+        // vorgemerkte Texterkennung (vom systemd-Zeitgeber um 2 Uhr gestartet)
+        let (ok, bad) = sprache::run_night(&|s| println!("{s}"));
+        println!("Nachtlauf: {ok} erledigt, {bad} mit Fehler");
+        return Ok(());
+    }
+    if args.len() >= 3 && (args[1] == "--text-md" || args[1] == "--vorschlaege" || args[1] == "--artikel") {
+        // ws-video --text-md projekt.wsvideo: gesprochenen Text als Markdown speichern
+        // ws-video --vorschlaege projekt.wsvideo [suche]: dazu Titel, Beschreibungen und Vorschaubilder von der lokalen KI
+        let path = std::fs::canonicalize(&args[2])?;
+        let p = model::Project::load(&path)?;
+        let dir = path.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        if args[1] == "--artikel" {
+            match ki::run_article(&p, &dir, &settings::Settings::load().ai_model, &|s| println!("{s}")) {
+                Ok(r) => {
+                    if let Some(f) = &r.article { println!("Artikel:   {} ({} Bilder)", f.display(), r.images); }
+                    println!("Anfrage:   {}", r.request.display());
+                    if !r.note.is_empty() { println!("{}", r.note); }
+                }
+                Err(e) => { eprintln!("Fehler: {e}"); std::process::exit(1); }
+            }
+            return Ok(());
+        }
+        if args[1] == "--text-md" {
+            match ki::write_transcript(&p, &dir) { Ok(f) => println!("{}", f.display()), Err(e) => { eprintln!("{e}"); std::process::exit(1); } }
+            return Ok(());
+        }
+        let search = args.get(3).map(|a| a == "suche").unwrap_or(false);
+        match ki::run(&p, &dir, search, &settings::Settings::load().ai_model, &|s| println!("{s}")) {
+            Ok(r) => {
+                println!("Text:      {}", r.text_md.display());
+                println!("Anfrage:   {}", r.request.display());
+                if let Some(f) = &r.suggestions { println!("Vorschläge ({}): {}", r.model.clone().unwrap_or_default(), f.display()); }
+                for t in &r.thumbs { println!("Bild:      {}", t.display()); }
+                if !r.note.is_empty() { println!("{}", r.note); }
+            }
+            Err(e) => { eprintln!("Fehler: {e}"); std::process::exit(1); }
+        }
+        return Ok(());
+    }
+    if args.len() >= 4 && args[1] == "--untertitel-export" {
+        // ws-video --untertitel-export projekt.wsvideo ziel.srt|ziel.vtt
+        let p = model::Project::load(std::path::Path::new(&args[2]))?;
+        let lines = sprache::subtitle_lines(&p);
+        let text = if args[3].ends_with(".vtt") { sprache::to_vtt(&lines) } else { sprache::to_srt(&lines) };
+        std::fs::write(&args[3], text)?;
+        println!("{} Untertitel: {}", lines.len(), args[3]);
+        return Ok(());
+    }
+    if args.len() >= 2 && args[1] == "--sprachmodell-laden" {
+        // ws-video --sprachmodell-laden [voll]
+        let m = &sprache::MODELS[if args.get(2).map(|a| a == "voll").unwrap_or(false) { 1 } else { 0 }];
+        println!("Lade {} nach {} …", m.title, sprache::model_dir().display());
+        let mut d = sprache::Download::start(m).map_err(|e| anyhow::anyhow!(e))?;
+        loop {
+            if let Some(r) = d.poll() { eprintln!(); let f = r.map_err(|e| anyhow::anyhow!(e))?; println!("fertig: {}", f.display()); break; }
+            eprint!("\r{:.0} von {:.0} MB", d.loaded_mb(), m.bytes as f64 / 1e6);
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
         return Ok(());
     }
@@ -343,7 +435,7 @@ fn main() -> anyhow::Result<()> {
     if args.iter().any(|a| a == "--kuerzel-einrichten") { std::process::exit(kuerzel::setup()); }
     if args.iter().any(|a| a == "--kuerzel-entfernen") { std::process::exit(kuerzel::remove()); }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
+        println!("WS.Video {VERSION}\n\nAufruf:\n  ws-video [projekt.wsvideo | ordner | medien …]\n                                          Programm starten, Projekt (Datei oder Ordner) oder Medien öffnen\n  ws-video --record                       Aufnahme-Fenster öffnen\n  ws-video --start                        Aufnahme sofort starten, mit den letzten Einstellungen\n  ws-video --toggle                       Aufnahme starten, läuft schon eine: beenden (für ein Tastenkürzel)\n  ws-video --stop                         laufende Aufnahme beenden\n  ws-video --pause                        laufende Aufnahme pausieren oder fortsetzen\n  ws-video --whiteboard                   während der Aufnahme: Zeichnen auf dem Bildschirm an/aus\n  ws-video --kuerzel-einrichten           Tastenkürzel für Start, Stopp und Pause in Hyprland eintragen\n  ws-video --kuerzel                      die Zeilen dafür nur anzeigen\n  ws-video --kuerzel-entfernen            die eingetragenen Tastenkürzel wieder entfernen\n  ws-video --render projekt.wsvideo ausgabe.mp4 [höhe] [h264|hevc|av1] [soft]\n                                          Projekt ohne Oberfläche exportieren\n  ws-video --ton-export projekt.wsvideo ziel.wav [alles|spur:NAME|clip:ID] [original]\n                                          nur den Ton ausgeben (WAV oder FLAC), z. B. für Audacity\n  ws-video --sprachmodell-laden [voll]     Modell für die Spracherkennung laden (574 MB, voll: 1,6 GB)\n  ws-video --text-erkennen projekt.wsvideo\n                                          Sprache erkennen und Untertitel anlegen, ohne Oberfläche\n  ws-video --untertitel-export projekt.wsvideo ziel.srt|ziel.vtt\n                                          Untertitel als Datei speichern (SRT für YouTube)\n  ws-video --text-md projekt.wsvideo       gesprochenen Text als Markdown speichern (projekt/text/)\n  ws-video --vorschlaege projekt.wsvideo [suche]\n                                          3 Titel, 3 Beschreibungen und Vorschaubilder von der lokalen KI (Ollama)\n  ws-video --artikel projekt.wsvideo       Artikel für die Webseite von der lokalen KI (mit Bildern)\n  ws-video --nachts                       vorgemerkte Texterkennung jetzt ausführen (sonst nachts um 2 Uhr)\n  ws-video --fehlerbericht                Fehlerbericht mit Angaben zu System und Hardware in den Ordner Downloads schreiben\n  ws-video --startmenue                   AppImage ins Startmenü eintragen (nur AppImage-Fassung)\n  ws-video --startmenue-entfernen         den Eintrag wieder entfernen");
         return Ok(());
     }
     gtk::init()?;

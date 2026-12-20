@@ -9,6 +9,7 @@ pub mod export;
 pub mod icons;
 pub mod props;
 pub mod recorder;
+pub mod sprache;
 pub mod start;
 pub mod theme;
 pub mod thumbs;

@@ -1,6 +1,6 @@
 [package]
 name = "ws-video"
-version = "0.24.0"
+version = "0.26.1"
 edition = "2021"
 description = "WS.Video – Bildschirmrekorder und Videoeditor für Linux (Wayland)"
 license = "GPL-3.0-or-later"
@@ -28,6 +28,8 @@ anyhow = "1"
 libc = "0.2"
 sha2 = "0.10"
 tract-onnx = "0.21"
+whisper-rs = "0.16"
+whisper-rs-sys = "0.15"
 
 [profile.release]
 opt-level = 3

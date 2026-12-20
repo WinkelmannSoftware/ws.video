@@ -526,12 +526,24 @@ impl Editor {
             ("transition", "Ton ausblenden (1 s)", "afadeout"),
         ]);
 
+        action_page("speech", "Sprache", "Erkennt, was du sagst, ganz ohne Netz. Daraus werden Untertitel: jede Zeile ein eigenes Element wie auf dem Whiteboard, mit dem Text-Werkzeug zu korrigieren. Mit Auswahl nur der Ton der ausgewählten Clips, sonst das Mikrofon.", &[
+            ("mic", "Text erkennen und Untertitel anlegen", "s_recognize"),
+            ("crop", "Bereich festlegen / entfernen (blaue und rote Marke)", "s_range"),
+            ("eye", "Untertitel prüfen (unsichere Wörter)", "s_review"),
+            ("text", "Wörterbuch …", "s_dict"),
+            ("export", "Untertitel speichern (SRT, VTT) …", "s_export"),
+            ("save", "Text als Markdown speichern", "s_md"),
+            ("wand", "Titel, Beschreibung und Vorschaubilder (KI) …", "s_ai"),
+            ("card", "Artikel für die Webseite (KI) …", "s_article"),
+            ("import", "Spracherkennung einrichten …", "s_model"),
+        ]);
+
         // Kategorienleiste ganz links
         let rail = vbox(4);
         rail.add_css_class("ws-rail");
-        let rail_items: [(&'static str, &str, &str); 7] = [
+        let rail_items: [(&'static str, &str, &str); 8] = [
             ("film", "Medien", "media"), ("text", "Anmerkungen", "ann"), ("transition", "Übergänge", "trans"), ("motion", "Animationen", "anim"),
-            ("wand", "Effekte", "fx"), ("cursor", "Mauszeiger", "cursor"), ("speaker", "Ton", "audio"),
+            ("wand", "Effekte", "fx"), ("cursor", "Mauszeiger", "cursor"), ("speaker", "Ton", "audio"), ("mic", "Sprache und Untertitel", "speech"),
         ];
         let mut first_rail: Option<gtk::ToggleButton> = None;
         for (icon, name, id) in rail_items {
@@ -899,6 +911,7 @@ impl Editor {
                 glib::ControlFlow::Break
             });
         }
+        super::sprache::watch(&ed);
         Ok(ed)
     }
 
@@ -1532,6 +1545,8 @@ impl Editor {
         }
         // Tonbearbeitung geht auch ohne Auswahl: dann für allen Ton im Projekt
         if action.starts_with("a_") { self.audio_action(action); return; }
+        // Sprache und Untertitel: ohne Auswahl für das Mikrofon
+        if action.starts_with("s_") { super::sprache::action(self, action); return; }
         if self.st.borrow().sel.is_empty() {
             self.show_note("Bitte zuerst einen Clip in der Vorschau oder in der Zeitleiste auswählen.");
             return;

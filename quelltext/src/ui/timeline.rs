@@ -35,6 +35,8 @@ pub enum TMode {
     AnimMove(usize), AnimEnd(usize),
     /// Element eines Whiteboard-Abschnitts (`Drag::item`): verschieben, Beginn, Ende, Ein- und Ausblenden
     ItemMove, ItemTrimL, ItemTrimR, ItemFadeIn, ItemFadeOut,
+    /// Anfang (blau) bzw. Ende (rot) des Bereichs für die Texterkennung
+    SpeechA, SpeechB,
 }
 impl TMode {
     pub fn is_effect(self) -> bool { matches!(self, TMode::FadeIn | TMode::FadeOut | TMode::AnimMove(_) | TMode::AnimEnd(_)) }
@@ -51,6 +53,9 @@ fn fade_handles(g: &Geo, c: &Clip) -> Option<(f64, f64)> {
     Some((a, b))
 }
 const HANDLE_Y: f64 = 9.0;
+/// Marken der Texterkennung: Neonblau (Anfang), Neonrot (Ende)
+const SPEECH_A: (f64, f64, f64) = (0.0, 0.78, 1.0);
+const SPEECH_B: (f64, f64, f64) = (1.0, 0.16, 0.32);
 /// Farbe der Schnittlinie
 const CUT: (f64, f64, f64) = (1.0, 0.36, 0.36);
 /// Schnittzeit unter der Maus: auf ganze Bilder, in der Nähe des Abspielkopfs genau auf ihn
@@ -710,6 +715,47 @@ fn draw(ed: &Editor, cr: &cairo::Context, w: i32, h: i32) {
         }
     }
 
+    // Bereich der Texterkennung: blaue Marke am Anfang, rote am Ende, dazwischen der Fortschritt
+    if let Some((a, b)) = st.project.speech_range {
+        let (xa, xb) = (g.x(a).round() + 0.5, g.x(b).round() + 0.5);
+        let (l, r) = (xa.max(HEADER_W), xb.min(w as f64));
+        if r > l {
+            cr.rectangle(l, 0.0, r - l, RULER_H);
+            cr.set_source_rgba(0.0, 0.75, 1.0, 0.10);
+            let _ = cr.fill();
+            if let Some(f) = crate::sprache::progress() {
+                let pr = (xa + (xb - xa) * f).clamp(l, r);
+                cr.rectangle(l, RULER_H - 6.0, pr - l, 6.0);
+                cr.set_source_rgba(0.0, 0.85, 1.0, 0.85);
+                let _ = cr.fill();
+                cr.rectangle(l, RULER_H, (pr - l).max(0.0), h as f64 - RULER_H);
+                cr.set_source_rgba(0.0, 0.75, 1.0, 0.06);
+                let _ = cr.fill();
+            }
+        }
+        for (x, col) in [(xa, SPEECH_A), (xb, SPEECH_B)] {
+            if x < HEADER_W || x > w as f64 { continue; }
+            // Neon: weicher Schein unter der Linie
+            cr.set_source_rgba(col.0, col.1, col.2, 0.25);
+            cr.set_line_width(5.0);
+            cr.move_to(x, RULER_H - 2.0);
+            cr.line_to(x, h as f64);
+            let _ = cr.stroke();
+            cr.set_source_rgb(col.0, col.1, col.2);
+            cr.set_line_width(1.5);
+            cr.move_to(x, RULER_H - 2.0);
+            cr.line_to(x, h as f64);
+            let _ = cr.stroke();
+            cr.move_to(x - 7.0, 4.0);
+            cr.line_to(x + 7.0, 4.0);
+            cr.line_to(x + 7.0, RULER_H - 12.0);
+            cr.line_to(x, RULER_H - 2.0);
+            cr.line_to(x - 7.0, RULER_H - 12.0);
+            cr.close_path();
+            let _ = cr.fill();
+        }
+    }
+
     // Abspielkopf
     let px = g.x(st.playhead).round() + 0.5;
     if px >= HEADER_W {
@@ -793,6 +839,20 @@ fn drag_update(ed: &Editor, dx: f64, dy: f64) {
     let y = d.start.1 + dy;
     match d.mode {
         TMode::Scrub => { ed.seek(g.t(x)); return; }
+        TMode::SpeechA | TMode::SpeechB => {
+            let a_side = d.mode == TMode::SpeechA;
+            let fps = ed.st.borrow().project.fps;
+            let pts = snap_points(&ed.st.borrow(), &[]);
+            let raw = g.t(x).max(0.0);
+            let t = snap_to(&pts, raw, 6.0 / g.pps).unwrap_or_else(|| snap_frame(raw, fps));
+            ed.modify(false, |p| {
+                let end = p.duration();
+                if let Some(r) = p.speech_range.as_mut() {
+                    if a_side { r.0 = t.min(r.1 - 0.5).max(0.0); } else { r.1 = t.max(r.0 + 0.5).min(end.max(r.0 + 0.5)); }
+                }
+            });
+            return;
+        }
         TMode::Cut => {
             if dx.abs() > 4.0 {
                 let (fps, ph) = { let st = ed.st.borrow(); (st.project.fps, st.playhead) };
@@ -1014,6 +1074,15 @@ pub fn setup(ed: &Rc<Editor>) {
             }
             if y < RULER_H {
                 if x < HEADER_W { return; }
+                // Marken der Texterkennung greifen (vor dem Abspielkopf)
+                let sr = e.st.borrow().project.speech_range;
+                if let Some((a, b)) = sr {
+                    let (da, db) = ((x - g.x(a)).abs(), (x - g.x(b)).abs());
+                    if da <= 8.0 || db <= 8.0 {
+                        e.st.borrow_mut().tl_drag = Some(mk(if da <= db { TMode::SpeechA } else { TMode::SpeechB }, 0, vec![]));
+                        return;
+                    }
+                }
                 if shift {
                     e.st.borrow_mut().tl_drag = Some(mk(TMode::Range, 0, vec![]));
                 } else {
@@ -1096,6 +1165,12 @@ pub fn setup(ed: &Rc<Editor>) {
             let Some(e) = weak.upgrade() else { return };
             let d = e.st.borrow_mut().tl_drag.take();
             let Some(d) = d else { return };
+            if matches!(d.mode, TMode::SpeechA | TMode::SpeechB) {
+                let r = e.st.borrow().project.speech_range;
+                if let Some((a, b)) = r { e.show_note(&format!("Texterkennung von {} bis {}", crate::model::format_dur(a), crate::model::format_dur(b))); }
+                e.timeline.queue_draw();
+                return;
+            }
             if d.mode == TMode::Cut {
                 if d.moved {
                     let frame = 1.0 / e.st.borrow().project.fps.max(1) as f64;

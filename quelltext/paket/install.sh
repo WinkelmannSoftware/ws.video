@@ -6,7 +6,7 @@ BIN="$HOME/.local/bin"
 APPS="$HOME/.local/share/applications"
 ICONS="$HOME/.local/share/icons/hicolor/scalable/apps"
 PAKETE=(libpulse gtk4 gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav
-        gst-plugin-pipewire gst-editing-services gst-plugin-va pipewire-pulse xdg-desktop-portal xdg-desktop-portal-hyprland inter-font)
+        gst-plugin-pipewire gst-editing-services gst-plugin-va pipewire-pulse xdg-desktop-portal xdg-desktop-portal-hyprland inter-font gtk4-layer-shell curl)
 
 echo "==> 1/4 Alte Version entfernen (Aufnahmen und Projekte bleiben erhalten)"
 pkill -x ws-video 2>/dev/null || true

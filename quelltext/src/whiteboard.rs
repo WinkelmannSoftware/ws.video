@@ -219,7 +219,23 @@ fn text_bbox(st: &Value) -> Option<[f64; 4]> {
     let (tw, th) = (tw.max(1) as f64, th.max(1) as f64);
     // mit Hintergrund: der Zettel zählt mit
     let (px, py) = if fs(st, "fill").is_empty() { (0.0, 0.0) } else if hand { (size * 0.6, size * 0.36) } else { (size * 0.3, size * 0.15) };
-    Some([p.0 - px / w, p.1 - py / h, (tw + px * 2.0) / w, (th + py * 2.0) / h])
+    let (ox, oy) = text_origin(st, p, tw, th, w, h);
+    Some([ox / w - px / w, oy / h - py / h, (tw + px * 2.0) / w, (th + py * 2.0) / h])
+}
+
+/// Umriss eines Textes in Pixeln für eine Fläche `w`×`h` (für das schnelle Zeichnen einzelner Elemente)
+pub fn text_bbox_px(st: &Value, w: f64, h: f64) -> Option<[f64; 4]> {
+    if fs(st, "type") != "text" { return None; }
+    let old = AREA_PX.with(|a| a.replace((w, h)));
+    let b = text_bbox(st);
+    AREA_PX.with(|a| a.set(old));
+    b.map(|b| [b[0] * w, b[1] * h, b[2] * w, b[3] * h])
+}
+
+/// Linke obere Ecke eines Textes in Pixeln. `pos` ist sonst die linke obere Ecke; mit `"anchor": "bc"`
+/// (Untertitel) die Mitte der Unterkante, damit der Text beim Korrigieren mittig bleibt.
+fn text_origin(st: &Value, p: (f64, f64), tw: f64, th: f64, w: f64, h: f64) -> (f64, f64) {
+    if fs(st, "anchor") == "bc" { (p.0 * w - tw / 2.0, p.1 * h - th) } else { (p.0 * w, p.1 * h) }
 }
 
 fn obj_bbox(st: &Value) -> Option<[f64; 4]> {
@@ -432,7 +448,10 @@ fn draw_object_inner(cr: &cairo::Context, st: &Value, w: f64, h: f64) {
             fd.set_absolute_size(size * gtk::pango::SCALE as f64);
             layout.set_font_description(Some(&fd));
             layout.set_text(&fs(st, "text"));
+            if fs(st, "anchor") == "bc" { layout.set_alignment(gtk::pango::Alignment::Center); }
             let (tw, th) = layout.pixel_size();
+            let (ox, oy) = text_origin(st, p, tw as f64, th as f64, w, h);
+            let p = (ox / w, oy / h);
             let fill = fs(st, "fill");
             if !fill.is_empty() {
                 let f = col(&fill);
@@ -3077,9 +3096,9 @@ impl Board {
         if let Some(e) = self.edit.borrow().as_ref() {
             match &e.target {
                 EditTarget::NewText(_) | EditTarget::Text(_) => {
-                    let (p, size, c) = match &e.target {
-                        EditTarget::NewText(p) => (*p, 0.04, self.color()),
-                        EditTarget::Text(id) => match self.get(id) { Some(st) => (f2(&st, "pos").unwrap_or((0.1, 0.1)), fnum(&st, "size", 0.04), fs(&st, "color")), None => return },
+                    let (p, size, c, tst) = match &e.target {
+                        EditTarget::NewText(p) => (*p, 0.04, self.color(), Value::Null),
+                        EditTarget::Text(id) => match self.get(id) { Some(st) => (f2(&st, "pos").unwrap_or((0.1, 0.1)), fnum(&st, "size", 0.04), fs(&st, "color"), st.clone()), None => return },
                         _ => unreachable!(),
                     };
                     let size = size * h;
@@ -3087,7 +3106,7 @@ impl Board {
                     let l = lay(if empty { "Text eingeben …" } else { &e.text }, size, true, None);
                     let (tw, th) = l.pixel_size();
                     let pad = size * 0.25;
-                    let (x, y) = (p.0 * w, p.1 * h);
+                    let (x, y) = text_origin(&tst, p, tw as f64, th as f64, w, h);
                     bg(x - pad, y - pad * 0.6, tw as f64 + pad * 2.0, th as f64 + pad * 1.2, size * 0.2);
                     let k = col(&c);
                     if e.all { cr.rectangle(x, y, tw as f64, th as f64); cr.set_source_rgba(0.0, 0.902, 0.463, 0.35); let _ = cr.fill(); }

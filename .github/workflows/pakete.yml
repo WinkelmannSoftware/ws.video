@@ -100,7 +100,7 @@ jobs:
         run: |
           cargo fetch
           bash paket/windows/whisper-anpassen.sh
-          WHISPER_DONT_GENERATE_BINDINGS=1 cargo build --release
+          cargo build --release
       - name: Paket schnüren
         working-directory: quelltext
         run: bash paket/windows/bauen.sh "$(cygpath -u "$GITHUB_WORKSPACE")/aus"

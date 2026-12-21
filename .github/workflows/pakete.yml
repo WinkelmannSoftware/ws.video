@@ -176,6 +176,8 @@ jobs:
     name: Pakete in einen Release-Entwurf legen (nicht öffentlich)
     needs: [ deb-test, windows, macos ]
     if: ${{ !cancelled() && needs.deb-test.result == 'success' }}
+    # braucht unter Settings → Actions → General „Read and write permissions“; sonst liegen die Pakete nur als Artefakte am Lauf
+    continue-on-error: true
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -168,3 +168,24 @@ jobs:
         with:
           name: ws-video-macos
           path: aus/*.dmg
+
+  entwurf:
+    name: Pakete in einen Release-Entwurf legen (nicht öffentlich)
+    needs: [ deb-test, windows, macos ]
+    if: ${{ !cancelled() && needs.deb-test.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: aus
+      - name: Entwurf anlegen oder auffrischen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -m1 '^version' quelltext/Cargo.toml | cut -d'"' -f2)
+          T="pakete-$V"
+          gh release view "$T" >/dev/null 2>&1 || gh release create "$T" --draft --target "$GITHUB_SHA" --title "WS.Video $V – Pakete für Debian, Windows und macOS (Entwurf)" --notes "Automatisch gebaut. Entwurf, nicht öffentlich."
+          find aus -type f \( -name '*.deb' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) -print0 | xargs -0 -r gh release upload "$T" --clobber

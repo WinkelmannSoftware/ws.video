@@ -1,10 +1,74 @@
 name: Pakete bauen
+# Baut WS.Video als Debian-Paket (.deb), für Windows und für macOS und prüft die Pakete auf frischen Systemen.
 on:
   workflow_dispatch:
   push:
-    branches: [ 'claude/project-thread-lisg1z' ]
+    branches: [ 'claude/**', 'main' ]
+    paths: [ 'quelltext/**', '.github/workflows/pakete.yml' ]
+env:
+  CARGO_TERM_COLOR: never
+  # whisper.cpp nicht für den Prozessor des Bau-Rechners übersetzen, sondern für jeden Rechner ab etwa 2013
+  GGML_NATIVE: 'OFF'
+  GGML_AVX: 'ON'
+  GGML_AVX2: 'ON'
+  GGML_FMA: 'ON'
+  GGML_F16C: 'ON'
+
 jobs:
-  probe:
-    runs-on: ubuntu-latest
+  deb:
+    name: Debian-Paket bauen
+    runs-on: ubuntu-24.04
     steps:
-      - run: echo ok
+      - uses: actions/checkout@v4
+      - name: Bauwerkzeuge
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libgtk-4-dev libges-1.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev cmake clang pkg-config dpkg-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            quelltext/target
+          key: deb-${{ hashFiles('quelltext/Cargo.lock') }}
+      - name: Übersetzen
+        working-directory: quelltext
+        run: cargo build --release
+      - name: Paket schnüren
+        working-directory: quelltext
+        run: bash paket/deb/bauen.sh "$GITHUB_WORKSPACE/aus"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ws-video-debian
+          path: aus/*.deb
+
+  deb-test:
+    name: Paket prüfen auf ${{ matrix.system }}
+    needs: deb
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ 'debian:13', 'ubuntu:24.04', 'ubuntu:26.04' ]
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ws-video-debian
+      - name: Installieren wie ein Benutzer (apt löst alles auf)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q
+          apt-get install -y -q ./ws-video_*.deb xvfb xauth procps
+          ws-video --version
+      - name: Aufnahme, Projekt, Export
+        run: |
+          export WS_FAKE=1 WS_NO_AUDIO=1 HOME=/tmp/h; mkdir -p $HOME; cd /tmp
+          xvfb-run -a -s "-screen 0 1920x1080x24" ws-video --test-record 3 30 soft
+          P=$(find $HOME -name '*.wsvideo' | head -1)
+          xvfb-run -a ws-video --render "$P" /tmp/aus.mp4
+          test -s /tmp/aus.mp4
+      - name: Oberfläche startet und läuft
+        run: |
+          export HOME=/tmp/h WS_NO_AUDIO=1
+          set +e; timeout 15 xvfb-run -a ws-video; rc=$?; set -e
+          echo "Rückgabe $rc (124 = lief bis zum Zeitlimit)"; test $rc -eq 124

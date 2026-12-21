@@ -15,8 +15,8 @@ for d in "$B"/lib/gstreamer-1.0 "$(brew --prefix gstreamer)"/lib/gstreamer-1.0 "
   [ -d "$d" ] && cp -n "$d"/*.dylib "$A/Resources/lib/gstreamer-1.0/" 2>/dev/null || true
 done
 rm -f "$A"/Resources/lib/gstreamer-1.0/libgstpython*.dylib
-SCAN="$(find "$(brew --prefix gstreamer)" -name gst-plugin-scanner -type f | head -1)"
-[ -n "$SCAN" ] && cp "$SCAN" "$A/Resources/libexec/gstreamer-1.0/"
+SCAN="$(find -L "$(brew --prefix gstreamer)/" "$B/libexec" -name gst-plugin-scanner 2>/dev/null | head -1)"
+if [ -n "$SCAN" ]; then cp -L "$SCAN" "$A/Resources/libexec/gstreamer-1.0/"; else echo "Hinweis: gst-plugin-scanner nicht gefunden"; fi
 mkdir -p "$A/Resources/share/glib-2.0"; cp -r "$B/share/glib-2.0/schemas" "$A/Resources/share/glib-2.0/"
 glib-compile-schemas "$A/Resources/share/glib-2.0/schemas"
 mkdir -p "$A/Resources/share/icons"; cp -r "$B/share/icons/hicolor" "$A/Resources/share/icons/" 2>/dev/null || true
@@ -28,7 +28,9 @@ cp -r "$Q/paket/themen" "$Q/paket/vorlagen" "$A/Resources/share/ws-video/"
 # Bibliotheken einsammeln und Verweise auf @executable_path umstellen
 chmod -R u+w "$A/Resources/lib"
 X=(-x "$A/MacOS/ws-video")
+shopt -s nullglob
 for f in "$A"/Resources/lib/gstreamer-1.0/*.dylib "$A"/Resources/libexec/gstreamer-1.0/*; do X+=(-x "$f"); done
+shopt -u nullglob
 dylibbundler -of -b "${X[@]}" -d "$A/Resources/lib" -p @executable_path/../Resources/lib/ -s "$B/lib" >/dev/null
 # Ohne Signatur startet nichts auf Apple Silicon: einfache Ad-hoc-Signatur (kein Apple-Konto nötig)
 codesign --force --deep -s - "$ZIEL/WS.Video.app" || true

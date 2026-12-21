@@ -31,7 +31,7 @@ pub fn camera(name: &str, dev: &str) -> String {
     #[cfg(target_os = "linux")]
     { format!("v4l2src {named}device={dev}") }
     #[cfg(windows)]
-    { format!("mfvideosrc {named}device-path=\"{}\"", dev.replace('\\', "\\\\").replace('"', "\\\"")) }
+    { format!("mfvideosrc {named}device-path=\"{}\"", super::session::gst_quote(dev)) }
     #[cfg(target_os = "macos")]
     { format!("avfvideosrc {named}device-index={}", dev.parse::<u32>().unwrap_or(0)) }
 }

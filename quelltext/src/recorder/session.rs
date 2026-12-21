@@ -310,6 +310,9 @@ pub fn new_session_dir() -> PathBuf {
     dir
 }
 
+/// Text für eine Pipeline-Beschreibung in Anführungszeichen: Rückstriche (Windows-Pfade) und Anführungszeichen schützen
+pub fn gst_quote(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
+
 fn fake() -> bool { std::env::var_os("WS_FAKE").is_some() }
 
 /// Testquelle für Messungen ohne Wayland: Die Umgebungsvariable `var` kann eine eigene GStreamer-Beschreibung
@@ -422,8 +425,8 @@ impl Recording {
             if let Some((w, h)) = target { fields.push(format!("width={w},height={h},pixel-aspect-ratio=1/1")); }
             let caps = if fields.is_empty() { String::new() } else { format!(" ! video/x-raw,{}", fields.join(",")) };
             desc += &format!(
-                "{src} ! {} ! {convert}{caps}{} ! {} ! {enc} name=scr_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{path}\"\n",
-                decouple("scr_q"), rate_caps(fps), before_enc("scr_q2")
+                "{src} ! {} ! {convert}{caps}{} ! {} ! {enc} name=scr_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{pq}\"\n",
+                decouple("scr_q"), rate_caps(fps), before_enc("scr_q2"), pq = gst_quote(&path)
             );
             if follow {
                 for (k, s) in srcs.iter().enumerate() {
@@ -463,9 +466,9 @@ impl Recording {
             preview_done = true;
             desc += &format!(
                 "{src} ! {}{decode} ! videoconvert{caps}{} ! tee name={name}t \
-                 {name}t. ! {} ! {enc} name={name}_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{path}\" \
+                 {name}t. ! {} ! {enc} name={name}_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{pq}\" \
                  {preview}\n",
-                decouple(&format!("{name}_q")), rate_caps(CAM_FPS), before_enc(&format!("{name}_q2"))
+                decouple(&format!("{name}_q")), rate_caps(CAM_FPS), before_enc(&format!("{name}_q2")), pq = gst_quote(&path)
             );
             if idx == CAMERA { info.camera = size; } else { info.camera2 = size; }
             files[idx] = Some(path);
@@ -479,7 +482,7 @@ impl Recording {
                 quellen::mic(name, device, "provide-clock=false do-timestamp=true")
             };
             format!(
-                "{src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name={name}_level interval=60000000 post-messages=true ! queue ! opusenc bitrate=160000 ! queue ! matroskamux ! filesink location=\"{file}\"\n"
+                "{src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name={name}_level interval=60000000 post-messages=true ! queue ! opusenc bitrate=160000 ! queue ! matroskamux ! filesink location=\"{}\"\n", gst_quote(file)
             )
         };
         if let Some(mic) = &opts.mic {

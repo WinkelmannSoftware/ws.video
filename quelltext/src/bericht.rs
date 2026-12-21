@@ -31,10 +31,13 @@ fn os_release(key: &str) -> String {
     read("/etc/os-release").lines().find_map(|l| l.strip_prefix(&format!("{key}=")).map(|v| v.trim_matches('"').to_string())).unwrap_or_default()
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn glibc() -> String {
     extern "C" { fn gnu_get_libc_version() -> *const libc::c_char; }
     unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()).to_string_lossy().to_string() }
 }
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn glibc() -> String { "–".into() }
 
 fn meminfo(key: &str) -> f64 {
     read("/proc/meminfo").lines().find_map(|l| l.strip_prefix(&format!("{key}:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())).unwrap_or(0.0) / 1048576.0

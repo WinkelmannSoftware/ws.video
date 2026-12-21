@@ -42,6 +42,9 @@ if command -v rsvg-convert >/dev/null; then
   done
   iconutil -c icns "$I" -o "$A/Resources/ws-video.icns" && rm -rf "$I"
 fi
+# Die Homebrew-Bibliotheken bestimmen, ab welcher macOS-Version das Paket läuft
+MINOS="$(otool -l "$(brew --prefix gtk4)/lib/libgtk-4.1.dylib" | awk '/minos/ {print $2; exit}')"; MINOS="${MINOS:-12.0}"
+echo "Läuft ab macOS $MINOS"
 cat > "$A/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,7 +57,7 @@ cat > "$A/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>ws-video</string>
   <key>CFBundleIconFile</key><string>ws-video</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MINOS</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSCameraUsageDescription</key><string>WS.Video nimmt das Bild der Kamera auf.</string>
   <key>NSMicrophoneUsageDescription</key><string>WS.Video nimmt den Ton des Mikrofons auf.</string>

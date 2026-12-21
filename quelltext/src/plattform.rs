@@ -83,3 +83,12 @@ pub fn register_font(path: &std::path::Path) {
     // 1 = kCTFontManagerScopeProcess
     unsafe { CTFontManagerRegisterFontsForURL(url.as_concrete_TypeRef(), 1, std::ptr::null_mut()); }
 }
+
+/// Hilfsprogramm starten (curl usw.). Windows: ohne aufblitzendes Konsolenfenster.
+pub fn command(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // CREATE_NO_WINDOW
+    c
+}

@@ -102,7 +102,7 @@ impl Download {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Ordner {} lässt sich nicht anlegen: {e}", dir.display()))?;
         let target = dir.join(m.file);
         let part = dir.join(format!("{}.teil", m.file));
-        let child = std::process::Command::new("curl")
+        let child = crate::plattform::command("curl")
             .args(["-L", "--fail", "-sS", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(m.url)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped())
             .spawn().map_err(|e| format!("curl fehlt oder startet nicht ({e}). Bitte „sudo pacman -S curl“."))?;

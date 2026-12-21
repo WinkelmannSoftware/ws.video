@@ -30,7 +30,7 @@ fn register_dir(dir: &std::path::Path) {
 }
 
 fn curl(url: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl").args(["-sS", "-f", "-L", "-m", "40", "-A", "curl", url]).output().map_err(|e| format!("curl fehlt oder startet nicht: {e}"))?;
+    let out = crate::plattform::command("curl").args(["-sS", "-f", "-L", "-m", "40", "-A", "curl", url]).output().map_err(|e| format!("curl fehlt oder startet nicht: {e}"))?;
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
     Ok(out.stdout)
 }

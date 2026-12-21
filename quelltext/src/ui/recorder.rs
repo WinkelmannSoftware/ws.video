@@ -453,7 +453,11 @@ impl RecorderUi {
             ui.cb_cursor.set_active(s.rec_cursor_data);
             ui.cb_gpu.set_active(s.rec_hardware);
             ui.cb_countdown.set_active(true);
-            ui.cb_wb.set_active(s.wb_on);
+            ui.cb_wb.set_active(s.wb_on && cfg!(target_os = "linux"));
+            if !cfg!(target_os = "linux") {
+                ui.cb_wb.set_sensitive(false);
+                ui.cb_wb.set_tooltip_text(Some("Zeichnen während der Aufnahme gibt es bisher nur unter Linux. Im Editor lässt sich das Whiteboard überall nutzen."));
+            }
             ui.cb_guide.set_active(s.wb_guide);
             ui.dd_fade.set_selected(FADES.iter().position(|f| (*f - s.wb_fade).abs() < 0.01).unwrap_or(0) as u32);
         }

@@ -22,8 +22,9 @@ fn yes(b: bool) -> &'static str { if b { "ja" } else { "nein" } }
 /// Ordner „Downloads“ des Benutzers (auch wenn er in der Landessprache anders heißt), sonst der Persönliche Ordner.
 pub fn downloads() -> PathBuf {
     let home = crate::selbst::home();
-    let x = PathBuf::from(sh("xdg-user-dir DOWNLOAD 2>/dev/null"));
-    [x, home.join("Downloads")].into_iter().find(|p| p.is_absolute() && p.is_dir() && *p != home).unwrap_or(home)
+    let g = gtk::glib::user_special_dir(gtk::glib::UserDirectory::Downloads).unwrap_or_default();
+    let x = if cfg!(target_os = "linux") { PathBuf::from(sh("xdg-user-dir DOWNLOAD 2>/dev/null")) } else { PathBuf::new() };
+    [x, g, home.join("Downloads")].into_iter().find(|p| p.is_absolute() && p.is_dir() && *p != home).unwrap_or(home)
 }
 
 fn os_release(key: &str) -> String {

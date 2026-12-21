@@ -104,6 +104,14 @@ jobs:
       - name: Paket schnüren
         working-directory: quelltext
         run: bash paket/windows/bauen.sh "$(cygpath -u "$GITHUB_WORKSPACE")/aus"
+      - name: Bildschirmaufnahme auf dem Bau-Rechner (nur zur Auskunft)
+        continue-on-error: true
+        run: |
+          for api in dxgi wgc; do
+            echo "== capture-api=$api"
+            GST_DEBUG=d3d11screencapturesrc:4,d3d11screencapture:4 timeout 20 gst-launch-1.0 -q d3d11screencapturesrc capture-api=$api num-buffers=30 ! d3d11download ! fakesink 2>&1 | tail -15 || true
+            echo "Rückgabe $?"
+          done
       - name: Prüfen (Programm aus dem Paket, ohne MSYS2 im Pfad)
         shell: pwsh
         run: |
@@ -111,11 +119,13 @@ jobs:
           $exe = "$env:GITHUB_WORKSPACE\aus\WS.Video\bin\ws-video.exe"
           & $exe --version | Out-Host
           $env:WS_NO_AUDIO = "1"
-          $env:GST_DEBUG = "2"
+          # echte Aufnahme nur zur Auskunft (der Bau-Rechner hat keinen sichtbaren Desktop), danach mit Testbild
           & $exe --test-record 3 30 soft 2>&1 | Out-Host
-          $env:GST_DEBUG = ""
+          $env:WS_FAKE = "1"
+          & $exe --test-record 3 30 soft 2>&1 | Out-Host
           if ($LASTEXITCODE -ne 0) { throw "Aufnahme fehlgeschlagen" }
-          $p = Get-ChildItem -Recurse -Filter *.wsvideo "$env:USERPROFILE\Videos" | Select-Object -First 1
+          $env:WS_FAKE = ""
+          $p = Get-ChildItem -Recurse -Filter *.wsvideo "$env:USERPROFILE\Videos" | Sort-Object LastWriteTime | Select-Object -Last 1
           & $exe --render $p.FullName "$env:TEMP\aus.mp4" | Out-Host
           if (-not (Test-Path "$env:TEMP\aus.mp4")) { throw "Export fehlgeschlagen" }
           Get-Item "$env:TEMP\aus.mp4" | Out-Host

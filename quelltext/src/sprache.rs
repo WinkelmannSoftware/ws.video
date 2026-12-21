@@ -54,7 +54,7 @@ pub const MODELS: [ModelInfo; 2] = [
 /// Ordner für heruntergeladene Modelle: ~/.local/share/ws-video/modelle
 pub fn model_dir() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+        .unwrap_or_else(|| crate::plattform::home().join(".local/share"));
     base.join("ws-video").join("modelle")
 }
 
@@ -102,7 +102,7 @@ impl Download {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Ordner {} lässt sich nicht anlegen: {e}", dir.display()))?;
         let target = dir.join(m.file);
         let part = dir.join(format!("{}.teil", m.file));
-        let child = std::process::Command::new("curl")
+        let child = crate::plattform::command("curl")
             .args(["-L", "--fail", "-sS", "--retry", "3", "-C", "-", "-o"]).arg(&part).arg(m.url)
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped())
             .spawn().map_err(|e| format!("curl fehlt oder startet nicht ({e}). Bitte „sudo pacman -S curl“."))?;
@@ -309,7 +309,7 @@ pub fn transcribe(model: &Path, pcm: &[f32], prompt: &str, progress: impl FnMut(
     // niedrigere Priorität: Die Erkennung nimmt sich nur, was sonst frei ist (gilt auch für die Rechen-Threads,
     // die whisper.cpp von hier aus startet)
     // SAFETY: setzt nur die Priorität dieses Threads
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10); }
+    crate::plattform::nice_thread(10);
     params.set_language(Some("de"));
     params.set_translate(false);
     params.set_token_timestamps(true);
@@ -379,7 +379,7 @@ pub fn transcribe(model: &Path, pcm: &[f32], prompt: &str, progress: impl FnMut(
 fn quiet_logs() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        unsafe extern "C" fn sink(_l: u32, _t: *const std::os::raw::c_char, _d: *mut std::ffi::c_void) {}
+        unsafe extern "C" fn sink(_l: whisper_rs_sys::ggml_log_level, _t: *const std::os::raw::c_char, _d: *mut std::ffi::c_void) {}
         if std::env::var_os("WS_DEBUG").is_none() {
             // SAFETY: eine Funktion ohne Wirkung als Ausgabe der Meldungen von whisper.cpp und ggml
             unsafe {
@@ -460,7 +460,7 @@ pub fn enqueue(job: NightJob) -> Result<(), String> {
 
 /// systemd-Zeitgeber des Benutzers: jede Nacht um 2 Uhr `ws-video --nachts` (nur wenn der Rechner läuft)
 pub fn ensure_timer() -> Result<(), String> {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = crate::plattform::home();
     let dir = home.join(".config/systemd/user");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // AppImage: die AppImage-Datei selbst, sonst das laufende Programm
@@ -719,7 +719,7 @@ pub fn to_vtt(lines: &[(f64, f64, String)]) -> String {
 /// ~/.config/ws-video/woerterbuch.txt, ein Begriff je Zeile
 pub fn dict_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+        .unwrap_or_else(|| crate::plattform::home().join(".config"));
     base.join("ws-video").join("woerterbuch.txt")
 }
 

@@ -8,6 +8,30 @@ pub struct Dev {
     pub default: bool,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn cameras() -> Vec<Dev> {
+    // Windows: Media Foundation (Gerätepfad), macOS: AVFoundation (Nummer)
+    let mut out = Vec::new();
+    let mon = gst::DeviceMonitor::new();
+    mon.add_filter(Some("Video/Source"), None);
+    if mon.start().is_err() { return out; }
+    for d in mon.devices() {
+        let Ok(el) = d.create_element(None) else { continue };
+        let factory = el.factory().map(|f| f.name().to_string()).unwrap_or_default();
+        let id = match factory.as_str() {
+            "mfvideosrc" => el.property::<Option<String>>("device-path"),
+            "avfvideosrc" => Some(el.property::<i32>("device-index").to_string()),
+            _ => None,
+        };
+        let Some(id) = id else { continue };
+        if out.iter().any(|x: &Dev| x.id == id) { continue; }
+        out.push(Dev { id, name: d.display_name().to_string(), default: out.is_empty() });
+    }
+    mon.stop();
+    out
+}
+
+#[cfg(target_os = "linux")]
 pub fn cameras() -> Vec<Dev> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir("/sys/class/video4linux") else { return out };
@@ -79,6 +103,9 @@ pub fn audio_devices() -> (Vec<Dev>, Vec<Dev>) {
             "pulsesrc" | "pulsesink" => el.property("device"),
             // PipeWire: Der Knotenname ist zugleich der Gerätename für pulsesrc
             "pipewiresrc" | "pipewiresink" => prop("node.name"),
+            // Windows (WASAPI): Geräte-ID; macOS (Core Audio): Gerätenummer
+            "wasapi2src" | "wasapi2sink" => el.property("device"),
+            "osxaudiosrc" => Some(el.property::<i32>("device").to_string()),
             _ => None,
         };
         let Some(dev) = dev else { continue };
@@ -110,7 +137,7 @@ mod tests {
 /// Bestes Kameraformat wählen: möglichst 720p bis 1080p mit mindestens 24 Bildern je Sekunde.
 /// Liefert den Caps-Text und ob es MJPEG ist.
 pub fn camera_format(device: &str) -> Option<(String, bool)> {
-    let src = gst::ElementFactory::make("v4l2src").property("device", device).build().ok()?;
+    let src = super::quellen::camera_element(device)?;
     src.set_state(gst::State::Ready).ok()?;
     let caps = src.static_pad("src")?.query_caps(None);
     let _ = src.set_state(gst::State::Null);

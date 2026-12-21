@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
 extern "C" {
     fn FcInitReinitialize() -> libc::c_int;
     fn FcConfigAppFontAddDir(config: *mut libc::c_void, dir: *const libc::c_char) -> libc::c_int;
@@ -10,12 +11,26 @@ extern "C" {
 }
 
 fn font_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".local/share/fonts/ws-video")
+    if !cfg!(target_os = "linux") { return gtk::glib::user_data_dir().join("WS.Video").join("schriften"); }
+    crate::plattform::home().join(".local/share/fonts/ws-video")
+}
+
+/// Alle Schriftdateien eines Ordners für dieses Programm anmelden
+fn register_dir(dir: &std::path::Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) {
+        unsafe { FcConfigAppFontAddDir(std::ptr::null_mut(), c.as_ptr()); }
+    }
+    #[cfg(not(target_os = "linux"))]
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if ext == "ttf" || ext == "otf" { crate::plattform::register_font(&p); }
+    }
 }
 
 fn curl(url: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl").args(["-sS", "-f", "-L", "-m", "40", "-A", "curl", url]).output().map_err(|e| format!("curl fehlt oder startet nicht: {e}"))?;
+    let out = crate::plattform::command("curl").args(["-sS", "-f", "-L", "-m", "40", "-A", "curl", url]).output().map_err(|e| format!("curl fehlt oder startet nicht: {e}"))?;
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
     Ok(out.stdout)
 }
@@ -53,12 +68,16 @@ pub fn install(family: &str) -> Result<usize, String> {
         std::fs::write(dir.join(format!("{base}-{}.{ext}", i + 1)), data).map_err(|e| e.to_string())?;
         n += 1;
     }
+    #[cfg(target_os = "linux")]
     let _ = Command::new("fc-cache").arg("-f").arg(&dir).status();
     if n == 0 { Err("Die Schriftdateien konnten nicht geladen werden.".into()) } else { Ok(n) }
 }
 
 /// Schriftliste des laufenden Programms neu einlesen (im Hauptthread aufrufen).
 pub fn reload() {
+    #[cfg(not(target_os = "linux"))]
+    register_dir(&font_dir());
+    #[cfg(target_os = "linux")]
     unsafe {
         FcInitReinitialize();
         let fm = pango_cairo_font_map_get_default();
@@ -73,21 +92,17 @@ static CAVEAT: &[u8] = include_bytes!("../paket/schriften/Caveat.ttf");
 
 /// Handschrift bereitstellen: einmal in den Zwischenspeicher schreiben und für dieses Programm anmelden.
 pub fn add_handwriting() {
-    let base = std::env::var("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())).join(".cache"));
+    let base = gtk::glib::user_cache_dir();
     let dir = base.join("ws-video/schriften");
     let f = dir.join("Caveat.ttf");
     if std::fs::metadata(&f).map(|m| m.len() as usize != CAVEAT.len()).unwrap_or(true) {
         if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&f, CAVEAT).is_err() { return; }
     }
-    if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) {
-        unsafe { FcConfigAppFontAddDir(std::ptr::null_mut(), c.as_ptr()); }
-    }
+    register_dir(&dir);
 }
 
 pub fn add_bundled() {
     let Some(dir) = std::env::var_os("WS_FONT_DIR") else { return };
     if !std::path::Path::new(&dir).is_dir() { return; }
-    if let Ok(c) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())) {
-        unsafe { FcConfigAppFontAddDir(std::ptr::null_mut(), c.as_ptr()); }
-    }
+    register_dir(std::path::Path::new(&dir));
 }

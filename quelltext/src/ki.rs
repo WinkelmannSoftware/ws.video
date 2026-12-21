@@ -110,7 +110,7 @@ fn url_enc(s: &str) -> String {
 /// Was Leute bei YouTube zu einem Stichwort wirklich eintippen (YouTube-Suchvorschläge)
 pub fn youtube_suggestions(term: &str) -> Result<Vec<String>, String> {
     let url = format!("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=de&gl=DE&q={}", url_enc(term));
-    let out = std::process::Command::new("curl").args(["-sS", "-m", "15", "--fail", &url]).output().map_err(|e| format!("curl fehlt: {e}"))?;
+    let out = crate::plattform::command("curl").args(["-sS", "-m", "15", "--fail", &url]).output().map_err(|e| format!("curl fehlt: {e}"))?;
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).trim().to_string()); }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     Ok(v.get(1).and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default())
@@ -201,7 +201,7 @@ pub fn suggestions_md(name: &str, s: &Suggestions, model: &str, search: &[(Strin
 
 /// Installierte Modelle der lokalen KI (leer = Ollama läuft nicht oder hat keine)
 pub fn ollama_models() -> Result<Vec<String>, String> {
-    let out = std::process::Command::new("curl").args(["-sS", "-m", "4", "--fail", &format!("{OLLAMA}/api/tags")]).output().map_err(|e| e.to_string())?;
+    let out = crate::plattform::command("curl").args(["-sS", "-m", "4", "--fail", &format!("{OLLAMA}/api/tags")]).output().map_err(|e| e.to_string())?;
     if !out.status.success() { return Err("Ollama läuft nicht".into()); }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     Ok(v["models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().map(|s| s.to_string())).collect()).unwrap_or_default())
@@ -220,7 +220,7 @@ pub fn ollama_generate(model: &str, prompt: &str) -> Result<String, String> {
         "options": { "temperature": 0.7, "num_ctx": 16384, "num_predict": 6000 } });
     let tmp = std::env::temp_dir().join(format!("ws-video-ki-{}.json", std::process::id()));
     std::fs::write(&tmp, body.to_string()).map_err(|e| e.to_string())?;
-    let out = std::process::Command::new("curl")
+    let out = crate::plattform::command("curl")
         .args(["-sS", "-m", "1800", "--fail-with-body", "-H", "Content-Type: application/json", "-d", &format!("@{}", tmp.display()), &format!("{OLLAMA}/api/generate")])
         .output().map_err(|e| e.to_string());
     let _ = std::fs::remove_file(&tmp);

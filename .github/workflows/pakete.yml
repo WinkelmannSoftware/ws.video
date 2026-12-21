@@ -1,0 +1,214 @@
+name: Pakete bauen
+# Baut WS.Video als Debian-Paket (.deb), für Windows und für macOS und prüft die Pakete auf frischen Systemen.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'claude/**', 'main' ]
+    paths: [ 'quelltext/**', '.github/workflows/pakete.yml' ]
+env:
+  CARGO_TERM_COLOR: never
+  # whisper.cpp nicht für den Prozessor des Bau-Rechners übersetzen, sondern für jeden Rechner ab etwa 2013
+  GGML_NATIVE: 'OFF'
+  GGML_AVX: 'ON'
+  GGML_AVX2: 'ON'
+  GGML_FMA: 'ON'
+  GGML_F16C: 'ON'
+
+jobs:
+  deb:
+    name: Debian-Paket bauen
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bauwerkzeuge
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libgtk-4-dev libges-1.0-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev cmake clang pkg-config dpkg-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            quelltext/target
+          key: deb-${{ hashFiles('quelltext/Cargo.lock') }}
+      - name: Übersetzen
+        working-directory: quelltext
+        run: cargo build --release
+      - name: Paket schnüren
+        working-directory: quelltext
+        run: bash paket/deb/bauen.sh "$GITHUB_WORKSPACE/aus"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ws-video-debian
+          path: aus/*.deb
+
+  deb-test:
+    name: Paket prüfen auf ${{ matrix.system }}
+    needs: deb
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ 'debian:13', 'ubuntu:24.04', 'ubuntu:26.04' ]
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ws-video-debian
+      - name: Installieren wie ein Benutzer (apt löst alles auf)
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q
+          apt-get install -y -q ./ws-video_*.deb xvfb xauth procps
+          ws-video --version
+      - name: Aufnahme, Projekt, Export
+        run: |
+          export WS_FAKE=1 WS_NO_AUDIO=1 HOME=/tmp/h; mkdir -p $HOME; cd /tmp
+          xvfb-run -a -s "-screen 0 1920x1080x24" ws-video --test-record 3 30 soft
+          P=$(find $HOME -name '*.wsvideo' | head -1)
+          xvfb-run -a ws-video --render "$P" /tmp/aus.mp4
+          test -s /tmp/aus.mp4
+      - name: Oberfläche startet und läuft
+        run: |
+          export HOME=/tmp/h WS_NO_AUDIO=1
+          set +e; timeout 15 xvfb-run -a ws-video; rc=$?; set -e
+          echo "Rückgabe $rc (124 = lief bis zum Zeitlimit)"; test $rc -eq 124
+
+  windows:
+    name: Windows-Installer bauen und prüfen
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-gstreamer mingw-w64-ucrt-x86_64-gst-plugins-base mingw-w64-ucrt-x86_64-gst-plugins-good
+            mingw-w64-ucrt-x86_64-gst-plugins-bad mingw-w64-ucrt-x86_64-gst-plugins-ugly mingw-w64-ucrt-x86_64-gst-libav
+            mingw-w64-ucrt-x86_64-gst-editing-services mingw-w64-ucrt-x86_64-ntldd make
+      - uses: actions/cache@v4
+        with:
+          path: quelltext/target
+          key: win-${{ hashFiles('quelltext/Cargo.lock') }}
+      - name: Übersetzen
+        working-directory: quelltext
+        run: |
+          cargo fetch
+          bash paket/windows/whisper-anpassen.sh
+          cargo build --release
+      - name: Paket schnüren
+        working-directory: quelltext
+        run: bash paket/windows/bauen.sh "$(cygpath -u "$GITHUB_WORKSPACE")/aus"
+      - name: Bildschirmaufnahme auf dem Bau-Rechner (nur zur Auskunft)
+        continue-on-error: true
+        run: |
+          for api in dxgi wgc; do
+            echo "== capture-api=$api"
+            GST_DEBUG=d3d11screencapturesrc:4,d3d11screencapture:4 timeout 20 gst-launch-1.0 -q d3d11screencapturesrc capture-api=$api num-buffers=30 ! d3d11download ! fakesink 2>&1 | tail -15 || true
+            echo "Rückgabe $?"
+          done
+      - name: Prüfen (Programm aus dem Paket, ohne MSYS2 im Pfad)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $exe = "$env:GITHUB_WORKSPACE\aus\WS.Video\bin\ws-video.exe"
+          & $exe --version | Out-Host
+          $env:WS_NO_AUDIO = "1"
+          # echte Aufnahme nur zur Auskunft (der Bau-Rechner hat keinen sichtbaren Desktop), danach mit Testbild
+          & $exe --test-record 3 30 soft 2>&1 | Out-Host
+          $env:WS_FAKE = "1"
+          & $exe --test-record 3 30 soft 2>&1 | Out-Host
+          if ($LASTEXITCODE -ne 0) { throw "Aufnahme fehlgeschlagen" }
+          $env:WS_FAKE = ""
+          $p = Get-ChildItem -Recurse -Filter *.wsvideo "$env:USERPROFILE\Videos" | Sort-Object LastWriteTime | Select-Object -Last 1
+          & $exe --render $p.FullName "$env:TEMP\aus.mp4" | Out-Host
+          if (-not (Test-Path "$env:TEMP\aus.mp4")) { throw "Export fehlgeschlagen" }
+          Get-Item "$env:TEMP\aus.mp4" | Out-Host
+          $proc = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 15
+          if ($proc.HasExited) { throw "Oberfläche hat sich beendet (Rückgabe $($proc.ExitCode))" }
+          Stop-Process -Id $proc.Id
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path quelltext\Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DVersion=$v "/DQuelle=$env:GITHUB_WORKSPACE\aus\WS.Video" "/DAusgabe=$env:GITHUB_WORKSPACE\aus" quelltext\paket\windows\ws-video.iss
+          Compress-Archive -Path aus\WS.Video -DestinationPath "aus\WS.Video-$v-Windows-portabel.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ws-video-windows
+          path: |
+            aus/*.exe
+            aus/*.zip
+
+  macos:
+    name: macOS-App bauen und prüfen
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bibliotheken
+        run: brew install gtk4 gstreamer gst-editing-services pkgconf cmake dylibbundler librsvg adwaita-icon-theme
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            quelltext/target
+          key: mac-${{ hashFiles('quelltext/Cargo.lock') }}
+      - name: Übersetzen
+        working-directory: quelltext
+        env:
+          GGML_AVX: 'OFF'
+          GGML_AVX2: 'OFF'
+          GGML_FMA: 'OFF'
+          GGML_F16C: 'OFF'
+        run: cargo build --release
+      - name: Paket schnüren
+        working-directory: quelltext
+        run: bash paket/macos/bauen.sh "$GITHUB_WORKSPACE/aus"
+      - name: Prüfen (Programm aus dem Paket, Homebrew weggeräumt wie auf einem fremden Mac)
+        run: |
+          sudo mv "$(brew --prefix)" /opt/homebrew-weg
+          A="$GITHUB_WORKSPACE/aus/WS.Video.app/Contents/MacOS/ws-video"
+          otool -L "$A" | grep -v '@executable_path\|/usr/lib\|/System' || true
+          "$A" --version
+          export WS_FAKE=1 WS_NO_AUDIO=1
+          "$A" --test-record 3 30 soft
+          P=$(find ~/Movies ~/Videos -name '*.wsvideo' 2>/dev/null | head -1)
+          "$A" --render "$P" /tmp/aus.mp4
+          ls -la /tmp/aus.mp4
+          "$A" & PID=$!; sleep 15
+          kill -0 $PID || { echo "Oberfläche hat sich beendet"; exit 1; }
+          kill $PID
+          sudo mv /opt/homebrew-weg "$(dirname /opt/homebrew)/homebrew"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ws-video-macos
+          path: aus/*.dmg
+
+  entwurf:
+    name: Pakete in einen Release-Entwurf legen (nicht öffentlich)
+    needs: [ deb-test, windows, macos ]
+    if: ${{ !cancelled() && needs.deb-test.result == 'success' }}
+    # braucht unter Settings → Actions → General „Read and write permissions“; sonst liegen die Pakete nur als Artefakte am Lauf
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: aus
+      - name: Entwurf anlegen oder auffrischen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(grep -m1 '^version' quelltext/Cargo.toml | cut -d'"' -f2)
+          T="pakete-$V"
+          gh release view "$T" >/dev/null 2>&1 || gh release create "$T" --draft --target "$GITHUB_SHA" --title "WS.Video $V – Pakete für Debian, Windows und macOS (Entwurf)" --notes "Automatisch gebaut. Entwurf, nicht öffentlich."
+          find aus -type f \( -name '*.deb' -o -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) -print0 | xargs -0 -r gh release upload "$T" --clobber

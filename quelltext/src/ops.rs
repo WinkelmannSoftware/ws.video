@@ -913,6 +913,63 @@ pub fn add_symbol(p: &mut Project, id: &str, file: &str, t: f64) -> u64 {
     cid
 }
 
+/// Clips mit unmöglicher Länge (über einen Tag) auf ihr wirkliches Ende kürzen. Ein einziger solcher Clip macht das
+/// ganze Projekt Hunderte Tage lang, und der Export kommt nie an. `measure` liefert die wahre Länge einer Datei.
+/// Was hinter dem falschen Ende lag, rückt nach. Liefert die Namen der geänderten Clips (leer = alles in Ordnung).
+pub fn repair_lengths(p: &mut Project, measure: &dyn Fn(&str, f64) -> Option<f64>) -> Vec<String> {
+    let max = engine::MAX_CLIP;
+    let bad = |c: &Clip| c.duration > max || c.media_duration > max;
+    let mut names = Vec::new();
+    let mut known: std::collections::HashMap<String, Option<f64>> = Default::default();
+    let mut real = |path: &str, claimed: f64| *known.entry(path.to_string()).or_insert_with(|| measure(path, claimed).filter(|d| *d <= max));
+    for m in p.media.iter_mut().filter(|m| m.duration > max) { m.duration = real(&m.path, m.duration).unwrap_or(0.0); }
+    if !p.clips.iter().any(|c| bad(c) || c.start > max) { return names; }
+    let frame = 1.0 / p.fps.max(1) as f64;
+    let mut order: Vec<u64> = p.clips.iter().filter(|c| bad(c)).map(|c| c.id).collect();
+    // erst die Medien (ihre Länge ist messbar), danach Texte, Untertitel usw., die sich nach ihnen richten
+    order.sort_by_key(|id| p.clip(*id).map(|c| !matches!(c.kind, Kind::Video | Kind::Audio)).unwrap_or(true));
+    for id in order {
+        let Some(c) = p.clip(id).cloned() else { continue };
+        let mut media = c.media_duration;
+        if matches!(c.kind, Kind::Video | Kind::Audio) && !(media > 0.0 && media <= max) { media = real(&c.path, media).unwrap_or(0.0); }
+        let others = p.clips.iter().filter(|o| o.id != id && !bad(o) && o.end() <= max).map(|o| o.end()).fold(0.0, f64::max);
+        let dur = if c.duration <= max { c.duration }
+            else if media > 0.0 { media - c.inpoint }
+            else if others > c.start + frame { others - c.start }
+            else { 5.0 };
+        // auch ein kurzer Rest hinter dem wirklichen Ende der Datei hat keinen Inhalt mehr
+        let dur = if media > 0.0 { dur.min(media - c.inpoint) } else { dur };
+        names.push(c.name.clone());
+        let (old_end, new_end) = if dur < frame { (c.end(), c.start) } else { (c.end(), c.start + dur) };
+        if dur < frame { p.clips.retain(|o| o.id != id); }
+        else if let Some(k) = p.clip_mut(id) {
+            k.duration = dur;
+            k.media_duration = media;
+            k.fade_in = k.fade_in.min(dur / 2.0);
+            k.fade_out = k.fade_out.min(dur / 2.0);
+        }
+        if old_end > max {
+            let fps = p.fps;
+            for o in p.clips.iter_mut().filter(|o| o.id != id && o.start >= old_end - 2.0 * frame) { o.start = snap_frame((o.start - old_end + new_end).max(0.0), fps); }
+            for m in p.marks.iter_mut().filter(|m| m.t >= old_end - 2.0 * frame) { m.t = (m.t - old_end + new_end).max(0.0); }
+        }
+    }
+    // Clips, die immer noch jenseits eines Tages beginnen: ans Ende des übrigen Projekts
+    let end = p.clips.iter().filter(|c| c.end() <= max).map(|c| c.end()).fold(0.0, f64::max);
+    let first = p.clips.iter().filter(|c| c.start > max).map(|c| c.start).fold(f64::INFINITY, f64::min);
+    for c in p.clips.iter_mut().filter(|c| c.start > max) { c.start = c.start - first + end; names.push(c.name.clone()); }
+    if let Some((_, b)) = p.speech_range { if b > max { p.speech_range = None; } }
+    names.dedup();
+    names
+}
+
+/// Satz für die Hinweiszeile zu den Namen aus `repair_lengths`
+pub fn repair_note(names: &[String]) -> String {
+    let list = names.iter().take(3).map(|n| format!("„{n}“")).collect::<Vec<_>>().join(", ");
+    let more = if names.len() > 3 { format!(" und {} weitere", names.len() - 3) } else { String::new() };
+    format!("Falsche Länge korrigiert: {list}{more}. Das Projekt ist wieder so lang wie sein Inhalt.")
+}
+
 pub fn duplicate_clip(p: &mut Project, id: u64) -> Option<u64> {
     let mut c = p.clip(id)?.clone();
     c.id = p.new_id();
@@ -1042,5 +1099,37 @@ mod tests {
         let (q, _) = engine::audio_project(&p, AudioWhat::All, false).unwrap();
         assert_eq!(q.clips.len(), 3);
         assert!(q.clips.iter().all(|c| !c.has_video));
+    }
+
+    const HUGE: f64 = 42949672.96; // 2^32 Hundertstelsekunden, aus Andres Projekt
+
+    #[test]
+    fn unmoegliche_laenge_wird_gekuerzt() {
+        let mut p = Project::default();
+        let (t1, t2) = (p.tracks[0].id, p.tracks[1].id);
+        let mk = |id, track, kind, name: &str, start, duration, media_duration| Clip { id, track, kind, name: name.into(), path: format!("/x/{name}"), start, duration, media_duration, has_audio: true, ..Default::default() };
+        p.clips.push(mk(11, t1, Kind::Video, "a.mkv", 0.0, 127.0, 127.0));
+        p.clips.push(mk(12, t1, Kind::Video, "b.mkv", 127.0, HUGE, HUGE));
+        p.clips.push(mk(13, t1, Kind::Video, "c.mkv", 127.0 + HUGE, 4.0, 4.0));
+        p.clips.push(mk(14, t2, Kind::Board, "Untertitel", 0.0, 127.0 + HUGE, 0.0));
+        let n = repair_lengths(&mut p, &|f, _| (f == "/x/b.mkv").then_some(20.0));
+        assert_eq!(n, vec!["b.mkv".to_string(), "Untertitel".into()]);
+        assert_eq!((p.clip(12).unwrap().duration, p.clip(12).unwrap().media_duration), (20.0, 20.0));
+        assert!((p.clip(13).unwrap().start - 147.0).abs() < 0.05);
+        assert!((p.duration() - 151.0).abs() < 0.05, "{}", p.duration());
+        assert!(repair_lengths(&mut p, &|_, _| None).is_empty());
+    }
+
+    #[test]
+    fn unlesbare_datei_und_leerer_rest() {
+        let mut p = Project::default();
+        let t = p.tracks[0].id;
+        p.clips.push(Clip { id: 11, track: t, kind: Kind::Audio, path: "/x/weg.wav".into(), has_audio: true, duration: HUGE, media_duration: HUGE, ..Default::default() });
+        repair_lengths(&mut p, &|_, _| None);
+        assert_eq!(p.duration(), 5.0);
+        // rechter Teil nach dem Teilen: beginnt in der Datei erst hinter deren Ende
+        p.clips[0] = Clip { id: 11, track: t, kind: Kind::Audio, path: "/x/a.wav".into(), has_audio: true, start: 30.0, inpoint: 30.0, duration: HUGE - 30.0, media_duration: HUGE, ..Default::default() };
+        repair_lengths(&mut p, &|_, _| Some(20.0));
+        assert!(p.clips.is_empty());
     }
 }

@@ -167,7 +167,11 @@ impl App {
             }
         } else { path };
         match Project::load(path) {
-            Ok(p) => self.open_editor(p, path.to_path_buf()),
+            Ok(mut p) => {
+                let fixed = crate::ops::repair_lengths(&mut p, &crate::engine::checked_duration);
+                self.open_editor(p, path.to_path_buf());
+                if !fixed.is_empty() { if let Some(e) = self.editor.borrow().as_ref() { e.show_note(&crate::ops::repair_note(&fixed)); } }
+            }
             Err(e) => super::message(&self.window, "Das Projekt konnte nicht geöffnet werden", &format!("{}\n{e}", path.display())),
         }
     }

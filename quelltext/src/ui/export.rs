@@ -21,6 +21,13 @@ pub fn open(ed: &Rc<Editor>) {
     let Some(win) = ed.window() else { return };
     let Some(app) = ed.app.upgrade() else { return };
     ed.pause();
+    // Clips mit unmöglicher Länge würden den Export nie enden lassen
+    let mut checked = ed.st.borrow().project.clone();
+    let fixed = crate::ops::repair_lengths(&mut checked, &engine::checked_duration);
+    if !fixed.is_empty() {
+        ed.edit(|p| *p = checked);
+        ed.show_note(&crate::ops::repair_note(&fixed));
+    }
     ed.save();
     let (project, proj_path) = { let st = ed.st.borrow(); (st.project.clone(), st.path.clone()) };
     if project.duration() <= 0.0 {
@@ -214,16 +221,24 @@ pub fn open(ed: &Rc<Editor>) {
                 let t0 = std::time::Instant::now();
                 // Fällt die Grafikkarte beim Kodieren aus, einmal automatisch mit der CPU wiederholen
                 let retried = std::cell::Cell::new(false);
+                let moved = std::cell::Cell::new((0.0f64, std::time::Instant::now()));
                 let (job, progress, status, b_start, b_close, b_folder, dlg4, project) = (job.clone(), progress.clone(), status.clone(), b_start.clone(), b_close.clone(), b_folder.clone(), dlg3.clone(), project.clone());
                 glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
                     let state = match job.borrow().as_ref() { Some(j) => { progress.set_fraction(j.progress()); j.poll() } None => return glib::ControlFlow::Break };
                     let Some(result) = state else {
                         let f = progress.fraction();
-                        if f > 0.02 {
+                        let total = project.duration();
+                        let at = format!("{} von {}", crate::model::format_dur(f * total), crate::model::format_dur(total));
+                        progress.set_show_text(true);
+                        progress.set_text(Some(&if f > 0.02 {
                             let rest = t0.elapsed().as_secs_f64() * (1.0 - f) / f;
-                            progress.set_show_text(true);
-                            progress.set_text(Some(&format!("{:.0} %, noch etwa {}", f * 100.0, crate::model::format_dur(rest))));
-                        }
+                            format!("{:.0} % ({at}), noch etwa {}", f * 100.0, crate::model::format_dur(rest))
+                        } else { at }));
+                        // Kommt eine Minute lang kein Bild dazu, das auch sagen
+                        if f > moved.get().0 { moved.set((f, std::time::Instant::now())); }
+                        let still = moved.get().1.elapsed().as_secs();
+                        if still >= 60 && f < 0.999 { status.set_text(&format!("Seit {} kein Fortschritt bei {}. Du kannst abbrechen und an dieser Stelle der Zeitleiste nachsehen.", crate::model::format_dur(still as f64), crate::model::format_dur(f * total))); }
+                        else if still == 0 && status.text().starts_with("Seit ") { status.set_text("Exportiere …"); }
                         return glib::ControlFlow::Continue;
                     };
                     let old = job.borrow_mut().take();
@@ -258,6 +273,7 @@ pub fn open(ed: &Rc<Editor>) {
                             if let Some(j) = old { j.cancel(); }
                             if was_gpu && !retried.get() {
                                 retried.set(true);
+                                moved.set((0.0, std::time::Instant::now()));
                                 let mut o2 = opts.clone();
                                 o2.hardware = false;
                                 if let Ok(j) = ExportJob::start(&project, &o2) {

@@ -54,6 +54,8 @@ fn main() -> anyhow::Result<()> {
         let mut p = p;
         for c in p.clips.iter_mut() { annot::fit_text_height(c); }
         ops::sync_connections(&mut p);
+        let fixed = ops::repair_lengths(&mut p, &engine::checked_duration);
+        if !fixed.is_empty() { println!("{}", ops::repair_note(&fixed)); }
         let height = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(p.height);
         let codec = match args.get(5).map(|s| s.as_str()) { Some("hevc") => engine::Codec::Hevc, Some("av1") => engine::Codec::Av1, _ => engine::Codec::H264 };
         let hardware = args.get(6).map(|s| s != "soft").unwrap_or(true);

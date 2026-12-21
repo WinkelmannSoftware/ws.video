@@ -103,6 +103,12 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.2: Export bleibt nicht mehr hängen
+
+- Manche Mediendateien melden eine unsinnige Länge (bis zu 497 Tage). Ein einziger solcher Clip machte das ganze Projekt so lang, und der Export kam nie an. WS.Video misst solche Dateien jetzt beim Importieren nach und kürzt sie auf ihren wirklichen Inhalt.
+- Betroffene Projekte werden beim Öffnen und vor jedem Export selbst repariert, oben steht dann „Falsche Länge korrigiert“.
+- Der Export zeigt von Anfang an, wie weit er ist („00:12 von 09:50“), und meldet, wenn eine Minute lang nichts vorangeht.
+
 ## Neu in 0.26.1: Artikel für die Webseite
 
 - **Artikel für die Webseite (KI):** Seite „Sprache“. Die lokale KI schreibt aus deinem gesprochenen Text einen persönlichen Artikel in Ich-Form: welches Problem du hattest und wie du es Schritt für Schritt gelöst hast, mit Zwischenüberschriften, Befehlen in Codeblöcken und Fazit. Ergebnis: `text/<Projekt>-artikel.md` mit Vorspann (Titel, Beschreibung für Suchmaschinen, Adresse, Datum), dazu `text/artikel-bilder/` mit Titelbild (neongrüner Rahmen) und einem Bild aus der Aufnahme je Abschnitt.

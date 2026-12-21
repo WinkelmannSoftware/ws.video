@@ -796,8 +796,10 @@ pub fn adopt_file(src: &Path, dir: &Path) -> std::io::Result<std::path::PathBuf>
         match std::fs::metadata(&dst) {
             Err(_) => break,
             Ok(m) => {
-                use std::os::unix::fs::MetadataExt;
-                let same_file = m.dev() == meta.dev() && m.ino() == meta.ino();
+                #[cfg(unix)]
+                let same_file = { use std::os::unix::fs::MetadataExt; m.dev() == meta.dev() && m.ino() == meta.ino() };
+                #[cfg(not(unix))]
+                let same_file = false;
                 if same_file || (m.len() == meta.len() && m.modified().ok() == meta.modified().ok()) { return Ok(dst); }
             }
         }

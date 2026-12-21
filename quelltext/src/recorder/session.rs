@@ -4,7 +4,7 @@ use super::{devices, hypr, input};
 use crate::cursordata::{guess_monitor, CursorData};
 use crate::engine::{self, Frame};
 use gst::prelude::*;
-use std::os::fd::{AsRawFd, OwnedFd};
+use super::{quellen, Fd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,7 +61,7 @@ impl RecSize {
 
 /// Verbindung zur gewählten Bildschirmquelle für genau eine Pipeline.
 pub struct ScreenInput {
-    pub fd: Option<OwnedFd>,
+    pub fd: Option<Fd>,
     pub node: u32,
     pub size: Option<(i32, i32)>,
     pub position: Option<(i32, i32)>,
@@ -202,7 +202,7 @@ pub struct Recording {
     cursor_active: bool,
     /// Eckdaten für die Diagnose
     info: RecInfo,
-    _fd: Vec<OwnedFd>,
+    _fd: Vec<Fd>,
     /// „Aktivem Bildschirm folgen“: gerade gezeigte Quelle und Zahl der Wechsel
     follow: Option<(Arc<std::sync::atomic::AtomicUsize>, Arc<AtomicU64>)>,
 }
@@ -225,8 +225,6 @@ mod calm {
     use gst::glib;
     use gst::subclass::prelude::*;
 
-    const NICE: libc::c_int = 5;
-
     #[derive(Default)]
     pub struct Imp;
 
@@ -244,10 +242,7 @@ mod calm {
             // Eigene Threads statt des gemeinsamen Vorrats: Die Priorität lässt sich ohne Sonderrechte nicht wieder
             // anheben, ein wiederverwendeter Thread bliebe also dauerhaft gebremst.
             let t = std::thread::Builder::new().name("ws-aufnahme".into()).spawn(move || {
-                unsafe {
-                    let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-                    libc::setpriority(libc::PRIO_PROCESS as _, tid, NICE);
-                }
+                crate::plattform::calm_thread();
                 func.call();
             });
             match t {
@@ -354,7 +349,7 @@ impl Recording {
         let mut info = RecInfo { fps, nominal, ..Default::default() };
         let mut screen_size = (1920u32, 1080u32);
         let mut cursor_hidden = false;
-        let mut fd_keep: Vec<OwnedFd> = Vec::new();
+        let mut fd_keep: Vec<Fd> = Vec::new();
         let mut position = None;
         let mut monitor_name = String::new();
         // Monitore der Quellen (nur beim Folgen): Lage im Layout, um den Zeiger zuzuordnen
@@ -380,7 +375,7 @@ impl Recording {
                     // keepalive: Bei stehendem Bild kommt viermal je Sekunde das letzte Bild erneut. So endet die Datei
                     // zeitgleich mit dem Ton, und nach einer Pause oder einem Bildschirmwechsel steht sofort der
                     // aktuelle Bildschirminhalt da.
-                    srcs.push(format!("pipewiresrc name={name} fd={} path={} do-timestamp=true keepalive-time=250 resend-last=true{}", fd.as_raw_fd(), s.node, limit));
+                    srcs.push(format!("{}{limit}", quellen::screen(&name, fd, s.node, &s.monitor, s.cursor_hidden, "keepalive-time=250 resend-last=true")));
                     if !follow { break; }
                 }
             }
@@ -457,8 +452,8 @@ impl Recording {
                 (fake_source(fake_var, name, &format!("videotestsrc name={name} is-live=true pattern={pattern} ! video/x-raw,width=1280,height=720,framerate=30/1")), "", (0, 0))
             } else {
                 match devices::camera_format(cam) {
-                    Some((caps, jpeg)) => (format!("v4l2src name={name} device={cam} ! {caps}"), if jpeg { " ! jpegdec" } else { "" }, caps_size(&caps).unwrap_or((0, 0))),
-                    None => (format!("v4l2src name={name} device={cam}"), " ! decodebin", (0, 0)),
+                    Some((caps, jpeg)) => (format!("{} ! {caps}", quellen::camera(name, cam)), if jpeg { " ! jpegdec" } else { "" }, caps_size(&caps).unwrap_or((0, 0))),
+                    None => (quellen::camera(name, cam), " ! decodebin", (0, 0)),
                 }
             };
             let caps = if pin.is_empty() { String::new() } else { format!(" ! video/x-raw,{pin}") };
@@ -478,10 +473,10 @@ impl Recording {
         let audio = |name: &str, device: &str, file: &str, fake_src: &str| -> String {
             let src = if fake() {
                 format!("{fake_src} name={name} is-live=true")
-            } else if device.is_empty() {
-                format!("pulsesrc name={name} provide-clock=false do-timestamp=true client-name=WS.Video")
+            } else if name == "sys" {
+                quellen::system(name, device, "provide-clock=false do-timestamp=true")
             } else {
-                format!("pulsesrc name={name} device=\"{device}\" provide-clock=false do-timestamp=true client-name=WS.Video")
+                quellen::mic(name, device, "provide-clock=false do-timestamp=true")
             };
             format!(
                 "{src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name={name}_level interval=60000000 post-messages=true ! queue ! opusenc bitrate=160000 ! queue ! matroskamux ! filesink location=\"{file}\"\n"

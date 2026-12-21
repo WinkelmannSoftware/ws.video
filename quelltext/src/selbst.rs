@@ -6,7 +6,7 @@ const ICON: &str = include_str!("../paket/ws-video.svg");
 const DESKTOP: &str = "app.wsvideo.WSVideo.desktop";
 const MIME: &str = "app.wsvideo.WSVideo.xml";
 
-pub fn home() -> PathBuf { PathBuf::from(std::env::var_os("HOME").unwrap_or_default()) }
+pub fn home() -> PathBuf { crate::plattform::home() }
 
 fn data() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(".local/share"))
@@ -75,7 +75,11 @@ pub fn integrate() -> Result<String, String> {
     let is_link = std::fs::symlink_metadata(&link).map(|m| m.file_type().is_symlink()).unwrap_or(false);
     if is_link || !link.exists() {
         let _ = std::fs::remove_file(&link);
-        if std::os::unix::fs::symlink(&a, &link).is_ok() {
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&a, &link).is_ok();
+        #[cfg(not(unix))]
+        let linked = false;
+        if linked {
             command = format!("\nIm Terminal startet es mit „{}“.", link.display());
         }
     }

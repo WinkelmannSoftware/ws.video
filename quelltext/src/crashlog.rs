@@ -3,7 +3,6 @@
 //! Die Dateien liegen in `~/.local/state/ws-video/`; `ws-video --fehlerbericht` fasst sie in einer Datei zusammen.
 
 use std::io::Write;
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -11,6 +10,7 @@ const END_MARK: &str = "== beendet";
 const CRASH_MARK: &str = "== Absturz";
 
 pub fn dir() -> PathBuf {
+    if !cfg!(target_os = "linux") { return gtk::glib::user_data_dir().join("WS.Video").join("protokoll"); }
     let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
     base.join("ws-video")
@@ -64,10 +64,17 @@ pub fn install() -> Option<PathBuf> {
     let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(current()) else { return crashed };
     // Standard-Fehlerausgabe auf die Datei legen: So landen auch die Meldungen der Bibliotheken dort,
     // und zwar sofort, ohne Puffer, der bei einem Absturz verloren ginge.
-    unsafe {
+    {
         use std::io::IsTerminal;
         if std::io::stderr().is_terminal() { eprintln!("ws-video: Meldungen stehen in {}", current().display()); }
-        libc::dup2(f.as_raw_fd(), 2);
+        #[cfg(unix)]
+        unsafe { use std::os::fd::AsRawFd; libc::dup2(f.as_raw_fd(), 2); }
+        #[cfg(windows)]
+        unsafe {
+            use std::os::windows::io::IntoRawHandle;
+            use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
+            SetStdHandle(STD_ERROR_HANDLE, f.into_raw_handle() as _);
+        }
     }
     ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let (maj, min, mic, _) = gst::version();
@@ -84,145 +91,164 @@ pub fn finish() {
     let _ = std::io::stderr().flush();
 }
 
-extern "C" {
-    fn backtrace(buf: *mut *mut libc::c_void, size: libc::c_int) -> libc::c_int;
-    fn backtrace_symbols_fd(buf: *const *mut libc::c_void, size: libc::c_int, fd: libc::c_int);
-}
-
-fn raw(s: &[u8]) { unsafe { libc::write(2, s.as_ptr() as *const libc::c_void, s.len()); } }
-
-extern "C" fn on_signal(sig: libc::c_int) {
-    // Hier ist nur erlaubt, was ohne Speicheranforderung auskommt.
-    raw(b"\n== Absturz: Signal ");
-    raw(match sig {
-        libc::SIGSEGV => b"SIGSEGV (ungueltiger Speicherzugriff)",
-        libc::SIGABRT => b"SIGABRT (Abbruch nach einem schweren Fehler)",
-        libc::SIGBUS => b"SIGBUS",
-        libc::SIGFPE => b"SIGFPE (Rechenfehler)",
-        libc::SIGILL => b"SIGILL",
-        _ => b"?",
-    });
-    raw(b" im Thread ");
-    let mut name = [0u8; 17];
-    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()); }
-    let len = name.iter().position(|b| *b == 0).unwrap_or(16);
-    raw(&name[..len]);
-    raw(b"\nAufrufkette:\n");
-    let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
-    unsafe {
-        let n = backtrace(frames.as_mut_ptr(), 64);
-        backtrace_symbols_fd(frames.as_ptr(), n, 2);
-    }
-    raw(b"== Ende des Absturzberichts\n");
-    // Der Handler ist nur einmal aktiv (SA_RESETHAND): Nach der Rückkehr tritt der Fehler erneut auf,
-    // und das System legt seinen eigenen Absturzbericht (coredumpctl) wie gewohnt an.
-}
-
-static BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static STALL_FRAMES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(48);
-
-/// Vom Wächter ausgelöst: Der Thread schreibt auf, wo er gerade steht. Ändert nichts am Ablauf.
-extern "C" fn on_stall(_sig: libc::c_int) {
-    raw(b"-- Thread ");
-    let mut name = [0u8; 17];
-    unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()); }
-    let len = name.iter().position(|b| *b == 0).unwrap_or(16);
-    raw(&name[..len]);
-    raw(b"\n");
-    let mut frames = [std::ptr::null_mut::<libc::c_void>(); 48];
-    let max = STALL_FRAMES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 48);
-    unsafe {
-        let n = backtrace(frames.as_mut_ptr(), max);
-        backtrace_symbols_fd(frames.as_ptr(), n, 2);
-    }
-}
-
-/// Wächter gegen das Einfrieren. Aus dem Hauptthread aufrufen, sobald die Oberfläche läuft.
-///
-/// Reagiert die Oberfläche 15 Sekunden lang nicht, schreibt jeder Thread seine Aufrufkette ins Protokoll.
-/// So lässt sich nachher sehen, wer auf wen gewartet hat. Das Programm wird dabei nicht beendet.
-pub fn watch() {
-    use std::sync::atomic::Ordering::Relaxed;
-    if !ACTIVE.load(Relaxed) || std::env::var_os("WS_NO_WATCH").is_some() { return; }
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_stall as extern "C" fn(libc::c_int) as usize;
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
-    }
-    let main_tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
-    gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), || {
-        BEAT.fetch_add(1, Relaxed);
-        gtk::glib::ControlFlow::Continue
-    });
-    // Prüfhilfe: WS_TEST_STALL=Sekunden hält die Oberfläche kurz nach dem Start so lange an
-    if let Some(secs) = std::env::var("WS_TEST_STALL").ok().and_then(|v| v.parse::<u64>().ok()) {
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || std::thread::sleep(std::time::Duration::from_secs(secs)));
-    }
-    let _ = std::thread::Builder::new().name("ws-waechter".into()).spawn(move || {
-        let pid = unsafe { libc::getpid() };
-        let me = unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
-        let (mut last, mut still, mut told) = (0u64, 0u32, false);
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let b = BEAT.load(Relaxed);
-            if b != last {
-                if told { note("Die Oberfläche reagiert wieder."); }
-                last = b; still = 0; told = false;
-                continue;
-            }
-            still += 1;
-            if still != 15 || told { continue; }
-            told = true;
-            note("== Die Oberfläche reagiert seit 15 Sekunden nicht. Aufrufketten aller Threads, der Hauptthread zuerst:");
-            let kill = |tid: libc::pid_t, frames: i32| {
-                STALL_FRAMES.store(frames, Relaxed);
-                unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, libc::SIGUSR1); }
-                std::thread::sleep(std::time::Duration::from_millis(40));
-            };
-            kill(main_tid, 48);
-            let tids: Vec<libc::pid_t> = std::fs::read_dir("/proc/self/task").map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default();
-            for tid in tids { if tid != main_tid && tid != me { kill(tid, 14); } }
-            note("== Ende der Aufrufketten");
-        }
-    });
-}
-
-/// Abmelden, Herunterfahren oder Strg+C sind kein Absturz: im Protokoll als ordentliches Ende vermerken.
-extern "C" fn on_quit(sig: libc::c_int) {
-    raw(b"== beendet durch ein Signal des Systems\n");
-    unsafe { libc::raise(sig); }
-}
-
-fn hooks() {
+fn panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let t = std::thread::current();
         eprintln!("\n{CRASH_MARK}: Programmfehler im Thread {}: {info}", t.name().unwrap_or("?"));
         eprintln!("Aufrufkette:\n{}", std::backtrace::Backtrace::force_capture());
         eprintln!("== Ende des Absturzberichts");
     }));
-    unsafe {
-        // eigener Stapel für den Handler, damit er auch nach einem Stapelüberlauf noch schreiben kann
-        const SIZE: usize = 64 * 1024;
-        let stack = Box::leak(vec![0u8; SIZE].into_boxed_slice());
-        let ss = libc::stack_t { ss_sp: stack.as_mut_ptr() as *mut libc::c_void, ss_flags: 0, ss_size: SIZE };
-        libc::sigaltstack(&ss, std::ptr::null_mut());
-        for sig in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGFPE, libc::SIGILL] {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
-            sa.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
+}
+
+/// Absturz- und Einfrier-Berichte über Signale (nur Linux: braucht prctl, tgkill und /proc)
+#[cfg(target_os = "linux")]
+mod sig {
+    use super::*;
+    extern "C" {
+        fn backtrace(buf: *mut *mut libc::c_void, size: libc::c_int) -> libc::c_int;
+        fn backtrace_symbols_fd(buf: *const *mut libc::c_void, size: libc::c_int, fd: libc::c_int);
+    }
+
+    fn raw(s: &[u8]) { unsafe { libc::write(2, s.as_ptr() as *const libc::c_void, s.len()); } }
+
+    extern "C" fn on_signal(sig: libc::c_int) {
+        // Hier ist nur erlaubt, was ohne Speicheranforderung auskommt.
+        raw(b"\n== Absturz: Signal ");
+        raw(match sig {
+            libc::SIGSEGV => b"SIGSEGV (ungueltiger Speicherzugriff)",
+            libc::SIGABRT => b"SIGABRT (Abbruch nach einem schweren Fehler)",
+            libc::SIGBUS => b"SIGBUS",
+            libc::SIGFPE => b"SIGFPE (Rechenfehler)",
+            libc::SIGILL => b"SIGILL",
+            _ => b"?",
+        });
+        raw(b" im Thread ");
+        let mut name = [0u8; 17];
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()); }
+        let len = name.iter().position(|b| *b == 0).unwrap_or(16);
+        raw(&name[..len]);
+        raw(b"\nAufrufkette:\n");
+        let mut frames = [std::ptr::null_mut::<libc::c_void>(); 64];
+        unsafe {
+            let n = backtrace(frames.as_mut_ptr(), 64);
+            backtrace_symbols_fd(frames.as_ptr(), n, 2);
         }
-        for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_quit as extern "C" fn(libc::c_int) as usize;
-            sa.sa_flags = libc::SA_RESETHAND;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        raw(b"== Ende des Absturzberichts\n");
+        // Der Handler ist nur einmal aktiv (SA_RESETHAND): Nach der Rückkehr tritt der Fehler erneut auf,
+        // und das System legt seinen eigenen Absturzbericht (coredumpctl) wie gewohnt an.
+    }
+
+    static BEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static STALL_FRAMES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(48);
+
+    /// Vom Wächter ausgelöst: Der Thread schreibt auf, wo er gerade steht. Ändert nichts am Ablauf.
+    extern "C" fn on_stall(_sig: libc::c_int) {
+        raw(b"-- Thread ");
+        let mut name = [0u8; 17];
+        unsafe { libc::prctl(libc::PR_GET_NAME, name.as_mut_ptr()); }
+        let len = name.iter().position(|b| *b == 0).unwrap_or(16);
+        raw(&name[..len]);
+        raw(b"\n");
+        let mut frames = [std::ptr::null_mut::<libc::c_void>(); 48];
+        let max = STALL_FRAMES.load(std::sync::atomic::Ordering::Relaxed).clamp(1, 48);
+        unsafe {
+            let n = backtrace(frames.as_mut_ptr(), max);
+            backtrace_symbols_fd(frames.as_ptr(), n, 2);
         }
     }
+
+    /// Wächter gegen das Einfrieren. Aus dem Hauptthread aufrufen, sobald die Oberfläche läuft.
+    ///
+    /// Reagiert die Oberfläche 15 Sekunden lang nicht, schreibt jeder Thread seine Aufrufkette ins Protokoll.
+    /// So lässt sich nachher sehen, wer auf wen gewartet hat. Das Programm wird dabei nicht beendet.
+    pub fn watch() {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !ACTIVE.load(Relaxed) || std::env::var_os("WS_NO_WATCH").is_some() { return; }
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_stall as extern "C" fn(libc::c_int) as usize;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigaction(libc::SIGUSR1, &sa, std::ptr::null_mut());
+        }
+        let main_tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(500), || {
+            BEAT.fetch_add(1, Relaxed);
+            gtk::glib::ControlFlow::Continue
+        });
+        // Prüfhilfe: WS_TEST_STALL=Sekunden hält die Oberfläche kurz nach dem Start so lange an
+        if let Some(secs) = std::env::var("WS_TEST_STALL").ok().and_then(|v| v.parse::<u64>().ok()) {
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || std::thread::sleep(std::time::Duration::from_secs(secs)));
+        }
+        let _ = std::thread::Builder::new().name("ws-waechter".into()).spawn(move || {
+            let pid = unsafe { libc::getpid() };
+            let me = unsafe { libc::syscall(libc::SYS_gettid) } as libc::pid_t;
+            let (mut last, mut still, mut told) = (0u64, 0u32, false);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let b = BEAT.load(Relaxed);
+                if b != last {
+                    if told { note("Die Oberfläche reagiert wieder."); }
+                    last = b; still = 0; told = false;
+                    continue;
+                }
+                still += 1;
+                if still != 15 || told { continue; }
+                told = true;
+                note("== Die Oberfläche reagiert seit 15 Sekunden nicht. Aufrufketten aller Threads, der Hauptthread zuerst:");
+                let kill = |tid: libc::pid_t, frames: i32| {
+                    STALL_FRAMES.store(frames, Relaxed);
+                    unsafe { libc::syscall(libc::SYS_tgkill, pid, tid, libc::SIGUSR1); }
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                };
+                kill(main_tid, 48);
+                let tids: Vec<libc::pid_t> = std::fs::read_dir("/proc/self/task").map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect()).unwrap_or_default();
+                for tid in tids { if tid != main_tid && tid != me { kill(tid, 14); } }
+                note("== Ende der Aufrufketten");
+            }
+        });
+    }
+
+    /// Abmelden, Herunterfahren oder Strg+C sind kein Absturz: im Protokoll als ordentliches Ende vermerken.
+    extern "C" fn on_quit(sig: libc::c_int) {
+        raw(b"== beendet durch ein Signal des Systems\n");
+        unsafe { libc::raise(sig); }
+    }
+
+    pub fn hooks() {
+        super::panic_hook();
+        unsafe {
+            // eigener Stapel für den Handler, damit er auch nach einem Stapelüberlauf noch schreiben kann
+            const SIZE: usize = 64 * 1024;
+            let stack = Box::leak(vec![0u8; SIZE].into_boxed_slice());
+            let ss = libc::stack_t { ss_sp: stack.as_mut_ptr() as *mut libc::c_void, ss_flags: 0, ss_size: SIZE };
+            libc::sigaltstack(&ss, std::ptr::null_mut());
+            for sig in [libc::SIGSEGV, libc::SIGABRT, libc::SIGBUS, libc::SIGFPE, libc::SIGILL] {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+                sa.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = on_quit as extern "C" fn(libc::c_int) as usize;
+                sa.sa_flags = libc::SA_RESETHAND;
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        }
+    }
+
 }
+
+/// Windows und macOS: Programmfehler landen über den Panik-Haken im Protokoll, Signale werden nicht abgefangen.
+#[cfg(not(target_os = "linux"))]
+mod sig {
+    pub fn hooks() { super::panic_hook(); }
+    pub fn watch() {}
+}
+pub use sig::watch;
+use sig::hooks;
 
 /// Alles für eine Fehlermeldung in einer Datei sammeln. Liefert den Pfad der Datei.
 pub fn report() -> anyhow::Result<PathBuf> {

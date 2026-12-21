@@ -23,7 +23,7 @@ struct MiniPipe {
     frame: Arc<Mutex<Option<Frame>>>,
     level: f32,
     failed: bool,
-    _fd: Option<std::os::fd::OwnedFd>,
+    _fd: Option<crate::recorder::Fd>,
 }
 
 /// Bild auf höchstens `max_h` Zeilen verkleinern (für die Vorschau, einfache Abtastung mit 2x2-Mittel).
@@ -51,7 +51,7 @@ fn shrink(f: Frame, max_h: i32) -> Frame {
 }
 
 impl MiniPipe {
-    fn video(src: &str, fd: Option<std::os::fd::OwnedFd>) -> Option<MiniPipe> {
+    fn video(src: &str, fd: Option<crate::recorder::Fd>) -> Option<MiniPipe> {
         // Bildschirmquellen (mit fd) werden in voller Größe abgeholt und erst hier verkleinert:
         // Das Skalieren in der Pipeline lieferte unter Hyprland mit manchen Monitoren nur einen schmalen Streifen.
         let native = fd.is_some();
@@ -826,9 +826,9 @@ impl RecorderUi {
                 format!("videotestsrc is-live=true pattern={} ! video/x-raw,width=640,height=360", if k == 0 { "smpte" } else { "snow" })
             } else {
                 match devices::camera_format(&cam) {
-                    Some((caps, true)) => format!("v4l2src device={cam} ! {caps} ! jpegdec"),
-                    Some((caps, false)) => format!("v4l2src device={cam} ! {caps}"),
-                    None => format!("v4l2src device={cam} ! decodebin"),
+                    Some((caps, true)) => format!("{} ! {caps} ! jpegdec", crate::recorder::quellen::camera("", &cam)),
+                    Some((caps, false)) => format!("{} ! {caps}", crate::recorder::quellen::camera("", &cam)),
+                    None => format!("{} ! decodebin", crate::recorder::quellen::camera("", &cam)),
                 }
             };
             // Vorschau mit dem gewählten Hintergrund (die Aufnahme selbst bleibt unverändert)
@@ -842,11 +842,8 @@ impl RecorderUi {
             };
             p.camera[k] = MiniPipe::video(&src, None);
         }
-        let audio_src = |dev: &str, fake_src: &str| {
-            if fake() { fake_src.to_string() } else if dev.is_empty() { "pulsesrc client-name=WS.Video".to_string() } else { format!("pulsesrc device=\"{dev}\" client-name=WS.Video") }
-        };
-        if let Some(m) = &o.mic { p.mic = MiniPipe::audio(&audio_src(m, "audiotestsrc is-live=true wave=ticks")); }
-        if let Some(s) = &o.system { p.system = MiniPipe::audio(&audio_src(s, "audiotestsrc is-live=true volume=0.05")); }
+        if let Some(m) = &o.mic { p.mic = MiniPipe::audio(&if fake() { "audiotestsrc is-live=true wave=ticks".to_string() } else { crate::recorder::quellen::mic("", m, "") }); }
+        if let Some(s) = &o.system { p.system = MiniPipe::audio(&if fake() { "audiotestsrc is-live=true volume=0.05".to_string() } else { crate::recorder::quellen::system("", s, "") }); }
         drop(p);
         for c in &self.cam { c.area.queue_draw(); }
     }
@@ -946,8 +943,7 @@ impl RecorderUi {
             self.screen_label.set_text(&format!("Gewählt: {text}"));
             self.sw_screen.set_active(true);
             if let Ok(fd) = src.fd().await {
-                use std::os::fd::AsRawFd;
-                let desc = format!("pipewiresrc fd={} path={} do-timestamp=true keepalive-time=1000", fd.as_raw_fd(), src.node);
+                let desc = crate::recorder::quellen::screen("", &fd, src.node, src.output.as_deref().unwrap_or(""), src.cursor_hidden, "keepalive-time=1000");
                 self.previews.borrow_mut().screen = MiniPipe::video(&desc, Some(fd));
             }
         }
@@ -1069,8 +1065,7 @@ impl RecorderUi {
                 self.set_status("", false);
                 // Live-Vorschau der gewählten Quelle
                 if let Ok(fd) = src.fd().await {
-                    use std::os::fd::AsRawFd;
-                    let desc = format!("pipewiresrc fd={} path={} do-timestamp=true keepalive-time=1000", fd.as_raw_fd(), src.node);
+                    let desc = crate::recorder::quellen::screen("", &fd, src.node, src.output.as_deref().unwrap_or(""), src.cursor_hidden, "keepalive-time=1000");
                     self.previews.borrow_mut().screen = MiniPipe::video(&desc, Some(fd));
                 }
                 true

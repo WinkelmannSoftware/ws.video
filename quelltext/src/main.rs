@@ -1,3 +1,5 @@
+// Windows: kein schwarzes Konsolenfenster neben dem Programm (Befehle schreiben trotzdem in die Konsole, siehe plattform::init)
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod annot;
 mod anleitung;
 mod audiofx;
@@ -11,6 +13,7 @@ mod fonts;
 mod ki;
 mod kuerzel;
 mod ops;
+mod plattform;
 mod recorder;
 mod selbst;
 mod settings;
@@ -29,6 +32,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_ID: &str = "app.wsvideo.WSVideo";
 
 fn main() -> anyhow::Result<()> {
+    plattform::init();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|a| a == "--whiteboard-ebene").unwrap_or(false) {
         // Zeichenebene während der Aufnahme (eigener Prozess, siehe whiteboard.rs)
@@ -271,7 +275,16 @@ fn main() -> anyhow::Result<()> {
         };
         let att = recorder::session::attempts(opts.hardware);
         println!("Versuche: {att:?}");
+        #[cfg(target_os = "linux")]
         let screen = recorder::session::ScreenInput { fd: None, node: 0, size: Some((num("breite=", 1920), num("höhe=", 1080))), position: None, cursor_hidden: true, monitor: String::new() };
+        // Windows/macOS: ohne WS_FAKE wird der Hauptbildschirm wirklich aufgenommen
+        #[cfg(not(target_os = "linux"))]
+        let screen = {
+            let m = recorder::hypr::monitors().into_iter().next();
+            println!("Bildschirm: {m:?}");
+            let m = m.unwrap_or(cursordata::Monitor { name: String::new(), x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, pw: 1920, ph: 1080, scale: 1.0 });
+            recorder::session::ScreenInput { fd: Some(recorder::Fd), node: 0, size: Some((m.pw as i32, m.ph as i32)), position: Some((m.x as i32, m.y as i32)), cursor_hidden: true, monitor: m.name }
+        };
         let mut rec = recorder::session::Recording::start(&opts, vec![screen], &att[0])?;
         let t0 = std::time::Instant::now();
         let pause = has("pause");

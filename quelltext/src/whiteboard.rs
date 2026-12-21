@@ -64,7 +64,11 @@ mod ls {
 
     fn sym(name: &str) -> *mut c_void {
         let n = CString::new(name).unwrap();
-        unsafe { libc::dlsym(libc::RTLD_DEFAULT, n.as_ptr()) }
+        // Die Bibliothek gibt es nur unter Linux (Wayland)
+        #[cfg(target_os = "linux")]
+        { unsafe { libc::dlsym(libc::RTLD_DEFAULT, n.as_ptr()) } }
+        #[cfg(not(target_os = "linux"))]
+        { let _ = n; std::ptr::null_mut() }
     }
     pub fn available() -> bool { !sym("gtk_layer_init_for_window").is_null() }
     pub fn supported() -> bool {

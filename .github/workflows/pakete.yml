@@ -97,7 +97,13 @@ jobs:
           key: win-${{ hashFiles('quelltext/Cargo.lock') }}
       - name: Übersetzen
         working-directory: quelltext
-        run: cargo build --release
+        run: |
+          cargo fetch
+          # whisper-rs-sys 0.15 gibt unter Windows immer die MSVC-Option /utf-8 an, die gcc (MSYS2) nicht kennt
+          for f in "$(cygpath -u "$USERPROFILE")"/.cargo/registry/src/*/whisper-rs-sys-0.15.*/build.rs ~/.cargo/registry/src/*/whisper-rs-sys-0.15.*/build.rs; do
+            [ -f "$f" ] && sed -i 's|config.cxxflag("/utf-8");|if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") { config.cxxflag("/utf-8"); }|' "$f" && grep -n 'utf-8' "$f"
+          done
+          cargo build --release
       - name: Paket schnüren
         working-directory: quelltext
         run: bash paket/windows/bauen.sh "$(cygpath -u "$GITHUB_WORKSPACE")/aus"

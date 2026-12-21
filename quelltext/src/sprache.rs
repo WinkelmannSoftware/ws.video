@@ -379,7 +379,7 @@ pub fn transcribe(model: &Path, pcm: &[f32], prompt: &str, progress: impl FnMut(
 fn quiet_logs() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        unsafe extern "C" fn sink(_l: u32, _t: *const std::os::raw::c_char, _d: *mut std::ffi::c_void) {}
+        unsafe extern "C" fn sink(_l: whisper_rs_sys::ggml_log_level, _t: *const std::os::raw::c_char, _d: *mut std::ffi::c_void) {}
         if std::env::var_os("WS_DEBUG").is_none() {
             // SAFETY: eine Funktion ohne Wirkung als Ausgabe der Meldungen von whisper.cpp und ggml
             unsafe {

@@ -156,6 +156,8 @@ pub struct Editor {
     pub waves: RefCell<HashMap<String, Rc<Vec<f32>>>>,
     bg: Arc<Mutex<Vec<BgResult>>>,
     bg_pending: RefCell<HashSet<String>>,
+    /// Prüfung vor dem Export läuft gerade (kein zweites Fenster öffnen)
+    pub export_check: std::cell::Cell<bool>,
     last_edit: RefCell<(String, std::time::Instant)>,
     last_serial: Cell<u64>,
     was_playing: Cell<bool>,
@@ -749,6 +751,7 @@ impl Editor {
             waves: RefCell::new(HashMap::new()),
             bg: Arc::new(Mutex::new(Vec::new())),
             bg_pending: RefCell::new(HashSet::new()),
+            export_check: std::cell::Cell::new(false),
             last_edit: RefCell::new((String::new(), std::time::Instant::now())),
             last_serial: Cell::new(0),
             was_playing: Cell::new(false),
@@ -1798,20 +1801,18 @@ impl Editor {
             let t = self.st.borrow().playhead;
             let empty = self.st.borrow().project.clips.is_empty();
             self.edit(|p| {
-                let mut at = t;
+                let mut placed = Vec::new();
                 for m in items {
                     // das erste Video bestimmt bei leerem Projekt die Projektgröße
-                    if empty && p.clips.is_empty() && m.kind == Kind::Video && m.width >= 320 && m.height >= 240 {
+                    if empty && !placed.iter().any(|x: &crate::model::MediaItem| x.kind == Kind::Video) && m.kind == Kind::Video && m.width >= 320 && m.height >= 240 {
                         p.width = m.width / 2 * 2;
                         p.height = m.height / 2 * 2;
                     }
                     let i = ops::add_media(p, m.clone());
                     idx.push(i);
-                    if place || empty {
-                        let id = ops::clip_from_media(p, &m, at, None);
-                        if let Some(c) = p.clip(id) { at = c.end(); }
-                    }
+                    if place || empty { placed.push(m); }
                 }
+                ops::place_all(p, &placed, t);
             });
             if empty { let w = Rc::new(()); let _ = w; }
         }

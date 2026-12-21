@@ -261,6 +261,19 @@ pub fn frame_at(path: &str, at: f64, height: i32) -> Option<Frame> {
     frame
 }
 
+/// Ist im Bild einer Datei zur Zeit `at` etwas zu sehen (nicht nur Schwarz)? None = nicht prüfbar.
+pub fn picture_at(path: &str, at: f64) -> Option<bool> {
+    let f = frame_at(path, at, 90)?;
+    Some((0..f.h as usize).any(|y| f.data[y * f.stride as usize..][..f.w as usize * 4].chunks_exact(4).any(|p| p[..3].iter().any(|v| *v > 24))))
+}
+
+/// Ende des sicht- und hörbaren Inhalts, wenn dahinter mehr als 2 Sekunden Leere kämen (liest Dateien, dauert
+/// normalerweise unter einer Sekunde)
+pub fn empty_tail(p: &crate::model::Project) -> Option<f64> {
+    let end = crate::ops::content_end(p, &picture_at, &waveform);
+    (end > 0.0 && p.duration() - end > 2.0).then_some(end)
+}
+
 /// Lautstärke-Spitzen einer Datei (100 Werte je Sekunde) für die Wellenform.
 pub fn waveform(path: &str) -> Option<Vec<f32>> {
     let desc = format!(

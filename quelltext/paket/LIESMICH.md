@@ -103,6 +103,11 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.3: Kein schwarzes Ende mehr
+
+- Kommt am Ende des Projekts nur noch schwarzes Bild ohne Ton, erkennt das der Export: „Leeres Ende weglassen“ ist dann schon angehakt. Haken weg = das Ende bleibt im Video.
+- Mehrere Dateien auf einmal importieren: Eine Tondatei, die so lang ist wie das Video, liegt jetzt neben dem Video statt dahinter.
+
 ## Neu in 0.26.2: Export bleibt nicht mehr hängen
 
 - Manche Mediendateien melden eine unsinnige Länge (bis zu 497 Tage). Ein einziger solcher Clip machte das ganze Projekt so lang, und der Export kam nie an. WS.Video misst solche Dateien jetzt beim Importieren nach und kürzt sie auf ihren wirklichen Inhalt.

@@ -15,10 +15,11 @@ fn gedrueckt() -> [bool; 3] {
 
 #[cfg(target_os = "macos")]
 fn gedrueckt() -> [bool; 3] {
-    use core_graphics::event::CGMouseButton;
-    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-    let k = |b| CGEventSource::button_state(CGEventSourceStateID::CombinedSessionState, b);
-    [k(CGMouseButton::Left), k(CGMouseButton::Right), k(CGMouseButton::Center)]
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" { fn CGEventSourceButtonState(state: i32, button: u32) -> bool; }
+    // 0 = kCGEventSourceStateCombinedSessionState; Tasten 0 links, 1 rechts, 2 Mitte
+    let k = |b: u32| unsafe { CGEventSourceButtonState(0, b) };
+    [k(0), k(1), k(2)]
 }
 
 /// Fragt `timeout_ms` lang alle 10 ms ab und liefert gedrückte Maustasten (0 links, 1 rechts, 2 Mitte).

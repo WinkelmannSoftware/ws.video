@@ -111,7 +111,9 @@ jobs:
           $exe = "$env:GITHUB_WORKSPACE\aus\WS.Video\bin\ws-video.exe"
           & $exe --version | Out-Host
           $env:WS_NO_AUDIO = "1"
-          & $exe --test-record 3 30 soft | Out-Host
+          $env:GST_DEBUG = "2"
+          & $exe --test-record 3 30 soft 2>&1 | Out-Host
+          $env:GST_DEBUG = ""
           if ($LASTEXITCODE -ne 0) { throw "Aufnahme fehlgeschlagen" }
           $p = Get-ChildItem -Recurse -Filter *.wsvideo "$env:USERPROFILE\Videos" | Select-Object -First 1
           & $exe --render $p.FullName "$env:TEMP\aus.mp4" | Out-Host

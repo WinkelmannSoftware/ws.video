@@ -269,7 +269,7 @@ fn main() -> anyhow::Result<()> {
         let num = |k: &str, d: i32| args.iter().find_map(|a| a.strip_prefix(k).and_then(|v| v.parse().ok())).unwrap_or(d);
         let opts = recorder::session::RecOptions {
             screen: true, cursor_data: true, camera: if has("kamera") { Some("/dev/video0".into()) } else { None },
-            camera2: if has("kamera2") { Some("/dev/video1".into()) } else { None }, mic: Some(String::new()),
+            camera2: if has("kamera2") { Some("/dev/video1".into()) } else { None }, mic: if std::env::var_os("WS_NO_AUDIO").is_some() { None } else { Some(String::new()) },
             system: if has("systemton") { Some("@DEFAULT_MONITOR@".into()) } else { None }, fps, hardware: !has("soft"),
             size: recorder::session::RecSize::from_setting(args.iter().find_map(|a| a.strip_prefix("größe=")).unwrap_or("original")),
         };

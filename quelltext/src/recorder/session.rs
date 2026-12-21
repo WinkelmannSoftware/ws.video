@@ -746,7 +746,15 @@ impl Recording {
             notes.push("Der Mauszeiger ist fest im Bild: getrennte Zeigerdaten gibt es nur unter Hyprland.".to_string());
         }
 
-        pipeline.set_state(gst::State::Playing).map_err(|_| anyhow::anyhow!("Die Aufnahme konnte nicht gestartet werden (Encoder {enc})."))?;
+        if pipeline.set_state(gst::State::Playing).is_err() {
+            // Grund aus den Meldungen der Pipeline holen (welche Quelle, welcher Baustein)
+            let why = pipeline.bus().and_then(|b| b.pop_filtered(&[gst::MessageType::Error])).and_then(|m| match m.view() {
+                gst::MessageView::Error(e) => Some(format!(" {} ({}): {}", e.src().map(|s| s.name().to_string()).unwrap_or_default(), e.error(), e.debug().map(|d| d.to_string()).unwrap_or_default())),
+                _ => None,
+            }).unwrap_or_default();
+            let _ = pipeline.set_state(gst::State::Null);
+            anyhow::bail!("Die Aufnahme konnte nicht gestartet werden (Encoder {enc}).{why}");
+        }
         Ok(Recording {
             pipeline, shared, dir, files, levels: [0.0, 0.0], cam_frame, cursor, threads: threads_v, attempt: attempt.clone(), notes,
             error: None, error_source: String::new(), clicks_available, cursor_active, info, _fd: fd_keep,

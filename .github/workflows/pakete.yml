@@ -1,0 +1,10 @@
+name: Pakete bauen
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'claude/project-thread-lisg1z' ]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok

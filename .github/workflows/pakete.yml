@@ -160,15 +160,21 @@ jobs:
       - name: Paket schnüren
         working-directory: quelltext
         run: bash paket/macos/bauen.sh "$GITHUB_WORKSPACE/aus"
-      - name: Prüfen (Programm aus dem Paket)
+      - name: Prüfen (Programm aus dem Paket, Homebrew weggeräumt wie auf einem fremden Mac)
         run: |
+          sudo mv "$(brew --prefix)" /opt/homebrew-weg
           A="$GITHUB_WORKSPACE/aus/WS.Video.app/Contents/MacOS/ws-video"
+          otool -L "$A" | grep -v '@executable_path\|/usr/lib\|/System' || true
           "$A" --version
           export WS_FAKE=1 WS_NO_AUDIO=1
           "$A" --test-record 3 30 soft
           P=$(find ~/Movies ~/Videos -name '*.wsvideo' 2>/dev/null | head -1)
           "$A" --render "$P" /tmp/aus.mp4
           ls -la /tmp/aus.mp4
+          "$A" & PID=$!; sleep 15
+          kill -0 $PID || { echo "Oberfläche hat sich beendet"; exit 1; }
+          kill $PID
+          sudo mv /opt/homebrew-weg "$(dirname /opt/homebrew)/homebrew"
       - uses: actions/upload-artifact@v4
         with:
           name: ws-video-macos

@@ -19,14 +19,50 @@ fn heights(project_h: u32) -> Vec<(u32, String)> {
 
 pub fn open(ed: &Rc<Editor>) {
     let Some(win) = ed.window() else { return };
-    let Some(app) = ed.app.upgrade() else { return };
     ed.pause();
+    // Clips mit unmöglicher Länge würden den Export nie enden lassen
+    let mut checked = ed.st.borrow().project.clone();
+    let fixed = crate::ops::repair_lengths(&mut checked, &engine::checked_duration);
+    if !fixed.is_empty() {
+        ed.edit(|p| *p = checked);
+        ed.show_note(&crate::ops::repair_note(&fixed));
+    }
     ed.save();
-    let (project, proj_path) = { let st = ed.st.borrow(); (st.project.clone(), st.path.clone()) };
+    let project = ed.st.borrow().project.clone();
     if project.duration() <= 0.0 {
         super::message(&win, "Das Projekt ist noch leer", "Lege zuerst eine Aufnahme oder ein Medium auf die Zeitleiste.");
         return;
     }
+    // Endet das Projekt schwarz und stumm? Das liest Dateien, also nebenher; danach öffnet sich das Fenster.
+    if ed.export_check.replace(true) { return; }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p2 = project.clone();
+    std::thread::spawn(move || { let _ = tx.send(engine::empty_tail(&crate::ops::for_export(&p2))); });
+    let weak = Rc::downgrade(ed);
+    let t0 = std::time::Instant::now();
+    let told = std::cell::Cell::new(false);
+    glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+        let Some(ed) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let tail = match rx.try_recv() {
+            Ok(t) => t,
+            Err(std::sync::mpsc::TryRecvError::Empty) if t0.elapsed().as_secs() < 30 => {
+                if t0.elapsed().as_millis() > 700 && !told.replace(true) { ed.show_note("Das Ende des Videos wird geprüft …"); }
+                return glib::ControlFlow::Continue;
+            }
+            Err(_) => None,
+        };
+        ed.export_check.set(false);
+        open_dialog(&ed, project.clone(), tail);
+        glib::ControlFlow::Break
+    });
+}
+
+fn open_dialog(ed: &Rc<Editor>, full: crate::model::Project, tail: Option<f64>) {
+    let Some(win) = ed.window() else { return };
+    let Some(app) = ed.app.upgrade() else { return };
+    let proj_path = ed.st.borrow().path.clone();
+    let cut = tail.map(|t| crate::ops::end_at(&full, t));
+    let project = full.clone();
     let settings = app.settings.borrow().clone();
 
     let dlg = gtk::Window::builder().transient_for(&win).modal(true).title("Exportieren").default_width(520).resizable(false).build();
@@ -80,6 +116,20 @@ pub fn open(ed: &Rc<Editor>) {
     cb_board.set_visible(n_cards > 0);
     grid.attach(&cb_board, 0, 5, 2, 1);
 
+    // Schwarzes, stummes Ende weglassen (vorausgewählt)
+    let cb_tail = gtk::CheckButton::with_label(&match tail {
+        Some(t) => format!("Leeres Ende weglassen (ab {} kommt {} lang kein Bild und kein Ton)", crate::model::format_dur(t), crate::model::format_dur(full.duration() - t)),
+        None => String::new(),
+    });
+    if let Some(l) = cb_tail.last_child().and_then(|w| w.downcast::<gtk::Label>().ok()) { l.set_wrap(true); l.set_max_width_chars(52); l.set_xalign(0.0); }
+    cb_tail.set_active(cut.is_some());
+    cb_tail.set_visible(cut.is_some());
+    grid.attach(&cb_tail, 0, 6, 2, 1);
+    let chosen = {
+        let cb = cb_tail.clone();
+        move || match &cut { Some(c) if cb.is_active() => c.clone(), _ => full.clone() }
+    };
+
     let info = label("", "ws-dim ws-small");
     info.set_wrap(true);
     root.append(&info);
@@ -105,8 +155,9 @@ pub fn open(ed: &Rc<Editor>) {
 
     // Hinweis: welcher Encoder würde verwendet, wie groß wird die Datei ungefähr
     let update_info = {
-        let (info, dd_size, dd_codec, dd_quality, cb_gpu, hs, project) = (info.clone(), dd_size.clone(), dd_codec.clone(), dd_quality.clone(), cb_gpu.clone(), hs.clone(), project.clone());
+        let (info, dd_size, dd_codec, dd_quality, cb_gpu, hs, project) = (info.clone(), dd_size.clone(), dd_codec.clone(), dd_quality.clone(), cb_gpu.clone(), hs.clone(), chosen.clone());
         move || {
+            let project = project();
             let h = hs[(dd_size.selected() as usize).min(hs.len() - 1)].0;
             let codec = CODECS[dd_codec.selected().min(2) as usize];
             let (w, hh) = engine::Builder::out_size(&project, h as f64 / project.height.max(1) as f64);
@@ -125,6 +176,7 @@ pub fn open(ed: &Rc<Editor>) {
     { let u = update_info.clone(); dd_codec.connect_selected_notify(move |_| u()); }
     { let u = update_info.clone(); dd_quality.connect_selected_notify(move |_| u()); }
     { let u = update_info.clone(); cb_gpu.connect_toggled(move |_| u()); }
+    { let u = update_info.clone(); cb_tail.connect_toggled(move |_| u()); }
 
     let job: Rc<RefCell<Option<ExportJob>>> = Rc::new(RefCell::new(None));
     let out_path: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
@@ -157,6 +209,7 @@ pub fn open(ed: &Rc<Editor>) {
         let cb_ch = cb_ch.clone();
         let cb_board = cb_board.clone();
         b_start.connect_clicked(move |_| {
+            let project = chosen();
             let (dd_size, dd_codec, dd_quality, cb_gpu, b_start, b_close, b_folder, progress, status) = widgets.clone();
             let h = hs[(dd_size.selected() as usize).min(hs.len() - 1)].0;
             let codec = CODECS[dd_codec.selected().min(2) as usize];
@@ -214,16 +267,24 @@ pub fn open(ed: &Rc<Editor>) {
                 let t0 = std::time::Instant::now();
                 // Fällt die Grafikkarte beim Kodieren aus, einmal automatisch mit der CPU wiederholen
                 let retried = std::cell::Cell::new(false);
+                let moved = std::cell::Cell::new((0.0f64, std::time::Instant::now()));
                 let (job, progress, status, b_start, b_close, b_folder, dlg4, project) = (job.clone(), progress.clone(), status.clone(), b_start.clone(), b_close.clone(), b_folder.clone(), dlg3.clone(), project.clone());
                 glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
                     let state = match job.borrow().as_ref() { Some(j) => { progress.set_fraction(j.progress()); j.poll() } None => return glib::ControlFlow::Break };
                     let Some(result) = state else {
                         let f = progress.fraction();
-                        if f > 0.02 {
+                        let total = project.duration();
+                        let at = format!("{} von {}", crate::model::format_dur(f * total), crate::model::format_dur(total));
+                        progress.set_show_text(true);
+                        progress.set_text(Some(&if f > 0.02 {
                             let rest = t0.elapsed().as_secs_f64() * (1.0 - f) / f;
-                            progress.set_show_text(true);
-                            progress.set_text(Some(&format!("{:.0} %, noch etwa {}", f * 100.0, crate::model::format_dur(rest))));
-                        }
+                            format!("{:.0} % ({at}), noch etwa {}", f * 100.0, crate::model::format_dur(rest))
+                        } else { at }));
+                        // Kommt eine Minute lang kein Bild dazu, das auch sagen
+                        if f > moved.get().0 { moved.set((f, std::time::Instant::now())); }
+                        let still = moved.get().1.elapsed().as_secs();
+                        if still >= 60 && f < 0.999 { status.set_text(&format!("Seit {} kein Fortschritt bei {}. Du kannst abbrechen und an dieser Stelle der Zeitleiste nachsehen.", crate::model::format_dur(still as f64), crate::model::format_dur(f * total))); }
+                        else if still == 0 && status.text().starts_with("Seit ") { status.set_text("Exportiere …"); }
                         return glib::ControlFlow::Continue;
                     };
                     let old = job.borrow_mut().take();
@@ -258,6 +319,7 @@ pub fn open(ed: &Rc<Editor>) {
                             if let Some(j) = old { j.cancel(); }
                             if was_gpu && !retried.get() {
                                 retried.set(true);
+                                moved.set((0.0, std::time::Instant::now()));
                                 let mut o2 = opts.clone();
                                 o2.hardware = false;
                                 if let Ok(j) = ExportJob::start(&project, &o2) {

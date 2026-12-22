@@ -49,6 +49,45 @@ pub fn clip_from_media(p: &mut Project, m: &MediaItem, start: f64, track: Option
     id
 }
 
+/// Mehrere Medien ab `at` hintereinander legen. Eine Tondatei, die so lang ist wie ein Video derselben Auswahl,
+/// gehört zu diesem Video (getrennt aufgenommener Ton) und liegt neben ihm statt dahinter.
+pub fn place_all(p: &mut Project, items: &[MediaItem], mut at: f64) {
+    let mut videos: Vec<(f64, f64)> = Vec::new();
+    let near = |a: f64, b: f64| (a - b).abs() <= (b * 0.01).clamp(0.5, 3.0);
+    let own = |m: &MediaItem| m.kind == Kind::Audio && items.iter().any(|v| v.kind == Kind::Video && near(m.duration, v.duration));
+    for m in items.iter().filter(|m| !own(m)) {
+        let id = clip_from_media(p, m, at, None);
+        if let Some(c) = p.clip(id) {
+            if m.kind == Kind::Video { videos.push((c.start, m.duration)); }
+            at = c.end();
+        }
+    }
+    for m in items.iter().filter(|m| own(m)) {
+        if let Some((s, _)) = videos.iter().find(|v| near(m.duration, v.1)).copied() { clip_from_media(p, m, s, None); }
+    }
+}
+
+/// Lage einer Tonspur in der Aufnahme (Beginn, Länge). Liefert ein Ausgabegerät während der Aufnahme nichts und
+/// schüttet am Ende alles auf einmal aus, trägt der Ton den Zeitpunkt der Ankunft: Er begänne erst am Ende und
+/// reichte weit darüber hinaus. Keine Spur kann nach der Aufnahme enden, also gehört sie entsprechend nach vorn.
+fn fit_audio(off: f64, dur: f64, length: f64) -> (f64, f64) {
+    if length <= 0.0 || off + dur <= length + 1.0 { return (off, dur); }
+    let start = (length - dur).max(0.0);
+    (start, dur.min(length - start))
+}
+
+/// Tonspuren nach der Aufnahme prüfen: Ein Systemton, in dem gar nichts zu hören ist, kommt nicht auf die Zeitleiste
+/// (die Datei bleibt im Ordner), ein stummes Mikrofon wird gemeldet.
+pub fn check_sound(r: &mut RecResult, heard: &dyn Fn(&str) -> bool) {
+    if r.system.as_ref().is_some_and(|f| !heard(&f.path)) {
+        r.system = None;
+        r.notes.push("Systemton: Während der Aufnahme war nichts zu hören, deshalb gibt es dafür keine Spur. Kam doch Ton aus dem Rechner, wähle im Aufnahmefenster beim Systemton das Gerät, über das er lief.".into());
+    }
+    if r.mic.as_ref().is_some_and(|f| !heard(&f.path)) {
+        r.notes.push("Mikrofon: Die Aufnahme ist stumm. Prüfe, ob das richtige Mikrofon gewählt und nicht stummgeschaltet ist.".into());
+    }
+}
+
 /// Projekt aus einer Aufnahme: jede Quelle auf einer eigenen Spur, Kamera als Kreis unten rechts,
 /// Kamera 2 als Bild-im-Bild unten links. `cam_bg`: Hintergrund je Kamera (erste, zweite).
 pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String); 2]) -> Project {
@@ -83,12 +122,16 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String)
         id
     }
     if let Some((mut m, off)) = system {
+        let (off, len) = fit_audio(off, m.duration, r.length);
+        m.duration = len;
         m.name = "Systemton".into();
         let t = p.add_track("Systemton");
         add_media(&mut p, m.clone());
         place(&mut p, &m, off, t0, t);
     }
     if let Some((mut m, off)) = mic {
+        let (off, len) = fit_audio(off, m.duration, r.length);
+        m.duration = len;
         m.name = "Mikrofon".into();
         let t = p.add_track("Mikrofon");
         add_media(&mut p, m.clone());
@@ -913,6 +956,120 @@ pub fn add_symbol(p: &mut Project, id: &str, file: &str, t: f64) -> u64 {
     cid
 }
 
+/// Clips mit unmöglicher Länge (über einen Tag) auf ihr wirkliches Ende kürzen. Ein einziger solcher Clip macht das
+/// ganze Projekt Hunderte Tage lang, und der Export kommt nie an. `measure` liefert die wahre Länge einer Datei.
+/// Was hinter dem falschen Ende lag, rückt nach. Liefert die Namen der geänderten Clips (leer = alles in Ordnung).
+pub fn repair_lengths(p: &mut Project, measure: &dyn Fn(&str, f64) -> Option<f64>) -> Vec<String> {
+    let max = engine::MAX_CLIP;
+    let bad = |c: &Clip| c.duration > max || c.media_duration > max;
+    let mut names = Vec::new();
+    let mut known: std::collections::HashMap<String, Option<f64>> = Default::default();
+    let mut real = |path: &str, claimed: f64| *known.entry(path.to_string()).or_insert_with(|| measure(path, claimed).filter(|d| *d <= max));
+    for m in p.media.iter_mut().filter(|m| m.duration > max) { m.duration = real(&m.path, m.duration).unwrap_or(0.0); }
+    if !p.clips.iter().any(|c| bad(c) || c.start > max) { return names; }
+    let frame = 1.0 / p.fps.max(1) as f64;
+    let mut order: Vec<u64> = p.clips.iter().filter(|c| bad(c)).map(|c| c.id).collect();
+    // erst die Medien (ihre Länge ist messbar), danach Texte, Untertitel usw., die sich nach ihnen richten
+    order.sort_by_key(|id| p.clip(*id).map(|c| !matches!(c.kind, Kind::Video | Kind::Audio)).unwrap_or(true));
+    for id in order {
+        let Some(c) = p.clip(id).cloned() else { continue };
+        let mut media = c.media_duration;
+        if matches!(c.kind, Kind::Video | Kind::Audio) && !(media > 0.0 && media <= max) { media = real(&c.path, media).unwrap_or(0.0); }
+        let others = p.clips.iter().filter(|o| o.id != id && !bad(o) && o.end() <= max).map(|o| o.end()).fold(0.0, f64::max);
+        let dur = if c.duration <= max { c.duration }
+            else if media > 0.0 { media - c.inpoint }
+            else if others > c.start + frame { others - c.start }
+            else { 5.0 };
+        // auch ein kurzer Rest hinter dem wirklichen Ende der Datei hat keinen Inhalt mehr
+        let dur = if media > 0.0 { dur.min(media - c.inpoint) } else { dur };
+        names.push(c.name.clone());
+        let (old_end, new_end) = if dur < frame { (c.end(), c.start) } else { (c.end(), c.start + dur) };
+        if dur < frame { p.clips.retain(|o| o.id != id); }
+        else if let Some(k) = p.clip_mut(id) {
+            k.duration = dur;
+            k.media_duration = media;
+            k.fade_in = k.fade_in.min(dur / 2.0);
+            k.fade_out = k.fade_out.min(dur / 2.0);
+        }
+        if old_end > max {
+            let fps = p.fps;
+            for o in p.clips.iter_mut().filter(|o| o.id != id && o.start >= old_end - 2.0 * frame) { o.start = snap_frame((o.start - old_end + new_end).max(0.0), fps); }
+            for m in p.marks.iter_mut().filter(|m| m.t >= old_end - 2.0 * frame) { m.t = (m.t - old_end + new_end).max(0.0); }
+        }
+    }
+    // Clips, die immer noch jenseits eines Tages beginnen: ans Ende des übrigen Projekts
+    let end = p.clips.iter().filter(|c| c.end() <= max).map(|c| c.end()).fold(0.0, f64::max);
+    let first = p.clips.iter().filter(|c| c.start > max).map(|c| c.start).fold(f64::INFINITY, f64::min);
+    for c in p.clips.iter_mut().filter(|c| c.start > max) { c.start = c.start - first + end; names.push(c.name.clone()); }
+    if let Some((_, b)) = p.speech_range { if b > max { p.speech_range = None; } }
+    names.dedup();
+    names
+}
+
+/// Wo der sicht- oder hörbare Inhalt des Projekts endet. Dahinter kommt nur noch schwarzes Bild ohne Ton.
+/// `picture(pfad, zeit)`: ist im Bild der Datei etwas zu sehen? `sound(pfad)`: Lautstärke-Spitzen, 100 je Sekunde.
+/// Was sich nicht prüfen lässt (None), gilt als Inhalt.
+pub fn content_end(p: &Project, picture: &dyn Fn(&str, f64) -> Option<bool>, sound: &dyn Fn(&str) -> Option<Vec<f32>>) -> f64 {
+    const QUIET: f32 = 0.002;
+    let shown = |c: &Clip| c.is_visual() && c.opacity > 0.0 && !p.track(c.track).map(|t| t.hidden).unwrap_or(false);
+    let heard = |c: &Clip| c.carries_audio() && !c.muted && c.volume > 0.0 && !p.track(c.track).map(|t| t.muted).unwrap_or(false);
+    let mut best = 0.0f64;
+    // Anmerkungen, Bilder und Videos, deren letztes Bild nicht schwarz ist: ohne langes Suchen klar
+    for c in p.clips.iter().filter(|c| shown(c)) {
+        let end = match c.kind {
+            Kind::Blur | Kind::Audio => continue,
+            Kind::Board => c.board.iter().filter(|i| !i.off).map(|i| c.start + crate::annot::board_item_end(c, i)).fold(0.0, f64::max),
+            Kind::Video => {
+                if c.end() <= best || !picture(&c.path, c.source_time((c.end() - 0.5).max(c.start))).unwrap_or(true) { continue; }
+                c.end()
+            }
+            _ => c.end(),
+        };
+        best = best.max(end);
+    }
+    // Was deutlich weiter reicht, genau ansehen und anhören
+    for c in &p.clips {
+        if c.end() <= best + 1.0 { continue; }
+        if heard(c) {
+            let last = match sound(&c.path) {
+                None => c.end(),
+                Some(w) => {
+                    let (a, b) = ((c.inpoint * 100.0) as usize, (((c.inpoint + c.duration) * 100.0) as usize).min(w.len()));
+                    (a..b).rev().find(|i| w[*i] > QUIET).map(|i| c.start + (i + 1) as f64 / 100.0 - c.inpoint + 0.3).unwrap_or(0.0)
+                }
+            };
+            best = best.max(last.min(c.end()));
+        }
+        if c.kind == Kind::Video && shown(c) && c.end() > best + 1.0 {
+            let from = c.start.max(best);
+            let step = ((c.end() - from) / 40.0).max(1.0);
+            let mut t = c.end() - 0.5;
+            while t > from {
+                if picture(&c.path, c.source_time(t)).unwrap_or(true) { best = best.max((t + step).min(c.end())); break; }
+                t -= step;
+            }
+        }
+    }
+    best
+}
+
+/// Projekt bei `t` enden lassen (für den Export): Späteres entfällt, Längeres wird gekürzt.
+pub fn end_at(p: &Project, t: f64) -> Project {
+    let mut q = p.clone();
+    let t = (t * p.fps.max(1) as f64).ceil() / p.fps.max(1) as f64;
+    q.clips.retain(|c| c.start < t - 1e-6);
+    for c in q.clips.iter_mut().filter(|c| c.end() > t) { c.duration = t - c.start; c.fade_out = c.fade_out.min(c.duration / 2.0); }
+    q.marks.retain(|m| m.t < t);
+    q
+}
+
+/// Satz für die Hinweiszeile zu den Namen aus `repair_lengths`
+pub fn repair_note(names: &[String]) -> String {
+    let list = names.iter().take(3).map(|n| format!("„{n}“")).collect::<Vec<_>>().join(", ");
+    let more = if names.len() > 3 { format!(" und {} weitere", names.len() - 3) } else { String::new() };
+    format!("Falsche Länge korrigiert: {list}{more}. Das Projekt ist wieder so lang wie sein Inhalt.")
+}
+
 pub fn duplicate_clip(p: &mut Project, id: u64) -> Option<u64> {
     let mut c = p.clip(id)?.clone();
     c.id = p.new_id();
@@ -1042,5 +1199,98 @@ mod tests {
         let (q, _) = engine::audio_project(&p, AudioWhat::All, false).unwrap();
         assert_eq!(q.clips.len(), 3);
         assert!(q.clips.iter().all(|c| !c.has_video));
+    }
+
+    const HUGE: f64 = 42949672.96; // 2^32 Hundertstelsekunden, aus Andres Projekt
+
+    #[test]
+    fn unmoegliche_laenge_wird_gekuerzt() {
+        let mut p = Project::default();
+        let (t1, t2) = (p.tracks[0].id, p.tracks[1].id);
+        let mk = |id, track, kind, name: &str, start, duration, media_duration| Clip { id, track, kind, name: name.into(), path: format!("/x/{name}"), start, duration, media_duration, has_audio: true, ..Default::default() };
+        p.clips.push(mk(11, t1, Kind::Video, "a.mkv", 0.0, 127.0, 127.0));
+        p.clips.push(mk(12, t1, Kind::Video, "b.mkv", 127.0, HUGE, HUGE));
+        p.clips.push(mk(13, t1, Kind::Video, "c.mkv", 127.0 + HUGE, 4.0, 4.0));
+        p.clips.push(mk(14, t2, Kind::Board, "Untertitel", 0.0, 127.0 + HUGE, 0.0));
+        let n = repair_lengths(&mut p, &|f, _| (f == "/x/b.mkv").then_some(20.0));
+        assert_eq!(n, vec!["b.mkv".to_string(), "Untertitel".into()]);
+        assert_eq!((p.clip(12).unwrap().duration, p.clip(12).unwrap().media_duration), (20.0, 20.0));
+        assert!((p.clip(13).unwrap().start - 147.0).abs() < 0.05);
+        assert!((p.duration() - 151.0).abs() < 0.05, "{}", p.duration());
+        assert!(repair_lengths(&mut p, &|_, _| None).is_empty());
+    }
+
+    #[test]
+    fn unlesbare_datei_und_leerer_rest() {
+        let mut p = Project::default();
+        let t = p.tracks[0].id;
+        p.clips.push(Clip { id: 11, track: t, kind: Kind::Audio, path: "/x/weg.wav".into(), has_audio: true, duration: HUGE, media_duration: HUGE, ..Default::default() });
+        repair_lengths(&mut p, &|_, _| None);
+        assert_eq!(p.duration(), 5.0);
+        // rechter Teil nach dem Teilen: beginnt in der Datei erst hinter deren Ende
+        p.clips[0] = Clip { id: 11, track: t, kind: Kind::Audio, path: "/x/a.wav".into(), has_audio: true, start: 30.0, inpoint: 30.0, duration: HUGE - 30.0, media_duration: HUGE, ..Default::default() };
+        repair_lengths(&mut p, &|_, _| Some(20.0));
+        assert!(p.clips.is_empty());
+    }
+
+    #[test]
+    fn leeres_ende_wird_erkannt() {
+        let mut p = Project::default();
+        let (t1, t2) = (p.tracks[0].id, p.tracks[1].id);
+        let mk = |id, track, kind, name: &str, start: f64, d: f64| Clip { id, track, kind, path: name.into(), start, duration: d, media_duration: d, has_video: kind == Kind::Video, has_audio: true, ..Default::default() };
+        // wie in Andres Video: Aufnahme, danach eine gleich lange stumme Tonspur
+        p.clips.push(mk(11, t1, Kind::Video, "a", 0.0, 126.8));
+        p.clips.push(mk(12, t2, Kind::Audio, "still", 126.8, 126.83));
+        let sound = |f: &str| Some(vec![if f == "still" { 0.0 } else { 0.5 }; 12683]);
+        let end = content_end(&p, &|_, _| Some(true), &sound);
+        assert_eq!(end, 126.8);
+        let q = end_at(&p, end);
+        assert_eq!((q.clips.len(), q.duration()), (1, 126.8));
+        // hörbarer Ton nach dem Bild bleibt
+        p.clips[1].path = "laut".into();
+        assert!((content_end(&p, &|_, _| Some(true), &sound) - p.duration()).abs() < 0.05);
+        // Video, das ab der Hälfte schwarz und stumm ist
+        p.clips.truncate(1);
+        let half = content_end(&p, &|_, t| Some(t < 60.0), &|_| Some(vec![0.0; 12683]));
+        assert!(half >= 60.0 && half < 64.5, "{half}");
+        // nicht prüfbar = Inhalt
+        assert_eq!(content_end(&p, &|_, _| None, &|_| None), 126.8);
+        // ausgeblendete Spur zählt nicht
+        p.clips.push(Clip { id: 13, track: t2, kind: Kind::Text, start: 200.0, duration: 5.0, ..Default::default() });
+        p.tracks[1].hidden = true;
+        assert_eq!(content_end(&p, &|_, _| Some(true), &sound), 126.8);
+    }
+
+    #[test]
+    fn ton_neben_das_video() {
+        let v = MediaItem { path: "/x/v.mkv".into(), kind: Kind::Video, duration: 126.8, has_video: true, width: 1280, height: 720, ..Default::default() };
+        let a = MediaItem { path: "/x/a.mka".into(), kind: Kind::Audio, duration: 126.83, has_audio: true, ..Default::default() };
+        let m = MediaItem { path: "/x/musik.mp3".into(), kind: Kind::Audio, duration: 200.0, has_audio: true, ..Default::default() };
+        for order in [vec![v.clone(), a.clone(), m.clone()], vec![a, v, m]] {
+            let mut p = Project::default();
+            place_all(&mut p, &order, 10.0);
+            let s = |f: &str| p.clips.iter().find(|c| c.path == f).unwrap().start;
+            assert_eq!((s("/x/v.mkv"), s("/x/a.mka")), (10.0, 10.0));
+            assert!((s("/x/musik.mp3") - 136.8).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn spaeter_systemton_rueckt_nach_vorn() {
+        // Andres Aufnahme: 126,8 s lang, der Systemton kam am Ende auf einmal
+        assert_eq!(fit_audio(126.8, 126.83, 126.8), (0.0, 126.8));
+        assert_eq!(fit_audio(0.02, 126.8, 126.83), (0.02, 126.8));
+        // Ton, der wirklich erst später einsetzt, bleibt dort
+        assert_eq!(fit_audio(60.0, 66.0, 126.8), (60.0, 66.0));
+        assert_eq!(fit_audio(126.8, 20.0, 126.8), (106.8, 20.0));
+        assert_eq!(fit_audio(5.0, 9.0, 0.0), (5.0, 9.0));
+    }
+
+    #[test]
+    fn stummer_systemton_ohne_spur() {
+        let f = |n: &str| Some(crate::recorder::session::RecFile { path: n.into(), offset: 0.0 });
+        let mut r = RecResult { mic: f("mic"), system: f("sys"), ..Default::default() };
+        check_sound(&mut r, &|p| p == "mic");
+        assert!(r.system.is_none() && r.mic.is_some() && r.notes.len() == 1);
     }
 }

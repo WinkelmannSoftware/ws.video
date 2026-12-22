@@ -102,6 +102,9 @@ fn track_elements(c: &ges::Clip) -> Vec<ges::TrackElement> {
 // ---------------------------------------------------------------------------------------------
 // Medien-Informationen
 
+/// Länger als ein Tag ist kein Clip: eine solche Länge ist immer ein Fehler (siehe `ops::repair_lengths`).
+pub const MAX_CLIP: f64 = 86400.0;
+
 #[derive(Clone, Debug, Default)]
 pub struct MediaInfo {
     pub duration: f64,
@@ -125,8 +128,68 @@ pub fn probe(path: &str) -> anyhow::Result<MediaInfo> {
     }
     mi.has_audio = !info.audio_streams().is_empty();
     if mi.is_image { mi.duration = 0.0; mi.has_audio = false; }
+    // Unsinnige Länge im Dateikopf: messen. Geht das nicht, gilt sie als unbekannt.
+    if !mi.is_image { mi.duration = checked_duration(path, mi.duration).unwrap_or(if mi.duration > MAX_CLIP { 0.0 } else { mi.duration }); }
     if !mi.has_video && !mi.has_audio { anyhow::bail!("Datei enthält weder Bild noch Ton"); }
     Ok(mi)
+}
+
+/// Kann die gemeldete Länge einer Datei stimmen? Manche Dateien tragen im Kopf eine unsinnige Länge (zum Beispiel
+/// 2^32 Hundertstelsekunden = 497 Tage). Auffällig ist alles über 6 Stunden und alles, was für seine Dateigröße
+/// viel zu lang ist (unter 1000 Bit je Sekunde).
+fn duration_plausible(duration: f64, bytes: u64) -> bool {
+    duration > 0.0 && duration <= 6.0 * 3600.0 && bytes as f64 * 8.0 / duration >= 1000.0
+}
+
+/// Wirkliche Länge einer Mediendatei: einmal ganz durchlesen (ohne zu dekodieren) und den letzten Zeitstempel
+/// nehmen. None, wenn sie sich nicht lesen lässt oder nach `limit` kein Ende gefunden ist.
+pub fn measure_duration(path: &str, limit: std::time::Duration) -> Option<f64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let pipeline = gst::Pipeline::new();
+    let src = gst::ElementFactory::make("filesrc").property("location", path).build().ok()?;
+    let parse = gst::ElementFactory::make("parsebin").build().ok()?;
+    pipeline.add_many([&src, &parse]).ok()?;
+    src.link(&parse).ok()?;
+    let last = std::sync::Arc::new(AtomicU64::new(0));
+    let (weak, seen) = (pipeline.downgrade(), last.clone());
+    parse.connect_pad_added(move |_, pad| {
+        let Some(pl) = weak.upgrade() else { return };
+        let Ok(sink) = gst::ElementFactory::make("fakesink").property("sync", false).property("async", false).build() else { return };
+        if pl.add(&sink).is_err() { return; }
+        let _ = sink.sync_state_with_parent();
+        if let Some(sp) = sink.static_pad("sink") { let _ = pad.link(&sp); }
+        // nur Bild und Ton zählen, Untertitel oder Datenspuren nicht
+        let media = pad.current_caps().or_else(|| Some(pad.query_caps(None)))
+            .and_then(|c| c.structure(0).map(|s| s.name().starts_with("video/") || s.name().starts_with("audio/"))).unwrap_or(false);
+        if !media { return; }
+        let seen = seen.clone();
+        pad.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            if let Some(b) = info.buffer() {
+                if let Some(t) = b.pts().or(b.dts()) {
+                    let end = t + b.duration().filter(|d| d.seconds() < 60).unwrap_or(gst::ClockTime::ZERO);
+                    let seg = pad.sticky_event::<gst::event::Segment>(0).and_then(|e| e.segment().downcast_ref::<gst::ClockTime>().and_then(|s| s.to_stream_time(end)));
+                    seen.fetch_max(seg.unwrap_or(end).nseconds(), Ordering::Relaxed);
+                }
+            }
+            gst::PadProbeReturn::Ok
+        });
+    });
+    let bus = pipeline.bus()?;
+    let started = pipeline.set_state(gst::State::Playing).is_ok();
+    let msg = if started { bus.timed_pop_filtered(gst::ClockTime::from_nseconds(limit.as_nanos() as u64), &[gst::MessageType::Eos, gst::MessageType::Error]) } else { None };
+    let _ = pipeline.set_state(gst::State::Null);
+    // Ein Fehler am Ende (abgeschnittene Datei) ändert nichts an dem, was bis dahin lesbar war.
+    msg?;
+    Some(last.load(Ordering::Relaxed) as f64 / 1e9).filter(|d| *d > 0.0)
+}
+
+/// Länge einer Mediendatei, der man trauen kann: die gemeldete, wenn sie plausibel ist, sonst die gemessene.
+pub fn checked_duration(path: &str, claimed: f64) -> Option<f64> {
+    let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if duration_plausible(claimed, bytes) { return Some(claimed); }
+    let real = measure_duration(path, std::time::Duration::from_secs(60));
+    eprintln!("ws-video: Länge von {path} auffällig: gemeldet {claimed:.2} s, gemessen {real:?}");
+    real
 }
 
 /// Ein BGRx-Bild (Vorschau, Vorschaubilder).
@@ -196,6 +259,44 @@ pub fn frame_at(path: &str, at: f64, height: i32) -> Option<Frame> {
     }
     let _ = pipeline.set_state(gst::State::Null);
     frame
+}
+
+/// Ist in einer Tondatei überhaupt etwas zu hören? Hört beim ersten Ton auf zu lesen; nach 10 Sekunden Suche oder
+/// wenn sich die Datei nicht lesen lässt, gilt sie als hörbar.
+pub fn has_sound(path: &str) -> bool {
+    let desc = format!(
+        "uridecodebin uri=\"{}\" caps=\"audio/x-raw\" expose-all-streams=false ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,channels=1,rate=8000 ! appsink name=sink sync=false",
+        path_uri(path)
+    );
+    let Some(bin) = gst::parse::launch(&desc).ok().and_then(|p| p.downcast::<gst::Bin>().ok()) else { return true };
+    let Some(sink) = bin.by_name("sink").and_then(|s| s.downcast::<gst_app::AppSink>().ok()) else { return true };
+    let t0 = std::time::Instant::now();
+    let (mut found, mut any) = (false, false);
+    if bin.set_state(gst::State::Playing).is_ok() {
+        while !found {
+            let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) else { found = !sink.is_eos(); break };
+            if let Some(map) = sample.buffer().and_then(|b| b.map_readable().ok()) {
+                any = true;
+                found = map.chunks_exact(2).any(|c| (i16::from_le_bytes([c[0], c[1]]) as i32).abs() > 16);
+            }
+            if t0.elapsed().as_secs() > 10 { found = true; }
+        }
+    }
+    let _ = bin.set_state(gst::State::Null);
+    found || !any
+}
+
+/// Ist im Bild einer Datei zur Zeit `at` etwas zu sehen (nicht nur Schwarz)? None = nicht prüfbar.
+pub fn picture_at(path: &str, at: f64) -> Option<bool> {
+    let f = frame_at(path, at, 90)?;
+    Some((0..f.h as usize).any(|y| f.data[y * f.stride as usize..][..f.w as usize * 4].chunks_exact(4).any(|p| p[..3].iter().any(|v| *v > 24))))
+}
+
+/// Ende des sicht- und hörbaren Inhalts, wenn dahinter mehr als 2 Sekunden Leere kämen (liest Dateien, dauert
+/// normalerweise unter einer Sekunde)
+pub fn empty_tail(p: &crate::model::Project) -> Option<f64> {
+    let end = crate::ops::content_end(p, &picture_at, &waveform);
+    (end > 0.0 && p.duration() - end > 2.0).then_some(end)
 }
 
 /// Lautstärke-Spitzen einer Datei (100 Werte je Sekunde) für die Wellenform.

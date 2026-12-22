@@ -103,6 +103,12 @@ geworden sind. Normalerweise sind das:
 Eine Fensterregel für das kleine Aufnahmefenster ist nicht mehr nötig, WS.Video richtet es selbst ein.
 Alte Zeilen mit `ws-video --stop` oder `ws-video --pause` aus früheren Anleitungen gelten weiter.
 
+## Neu in 0.26.4: Systemton in der Aufnahme
+
+- Liefert eine Tonquelle während der Aufnahme nichts (zum Beispiel weil gerade nichts abgespielt wird), stört sie die anderen Spuren nicht mehr, und die Aufnahme lässt sich normal beenden.
+- Systemton, der erst am Ende auf einmal ankommt, liegt nicht mehr hinter dem Video, sondern an der richtigen Stelle.
+- War im Systemton gar nichts zu hören, gibt es dafür keine leere Spur mehr, sondern oben einen Hinweis. Die Datei bleibt im Projektordner. Auch ein stummes Mikrofon wird gemeldet.
+
 ## Neu in 0.26.3: Kein schwarzes Ende mehr
 
 - Kommt am Ende des Projekts nur noch schwarzes Bild ohne Ton, erkennt das der Export: „Leeres Ende weglassen“ ist dann schon angehakt. Haken weg = das Ende bleibt im Video.

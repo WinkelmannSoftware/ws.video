@@ -301,7 +301,8 @@ fn main() -> anyhow::Result<()> {
         }
         println!("Daten da: {} Pegel {:?} Kamerabild {}", rec.has_data(), rec.levels(), rec.cam_frame().is_some());
         let t1 = std::time::Instant::now();
-        let r = rec.stop();
+        let mut r = rec.stop();
+        ops::check_sound(&mut r, &engine::has_sound);
         println!("Abschluss nach Stopp: {:.2} s", t1.elapsed().as_secs_f64());
         println!("{r:#?}");
         let project = ops::project_from_recording(&r, fps.max(30), [(model::BgMode::Off, String::new()), (model::BgMode::Off, String::new())]);

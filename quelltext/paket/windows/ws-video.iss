@@ -1,5 +1,5 @@
 ; Installer für WS.Video unter Windows (Inno Setup 6). Installiert für den Benutzer, ohne Administratorrechte.
-; Aufruf: iscc /DVersion=0.26.3 /DQuelle=<Ordner WS.Video> /DAusgabe=<Zielordner> ws-video.iss
+; Aufruf: iscc /DVersion=0.26.4 /DQuelle=<Ordner WS.Video> /DAusgabe=<Zielordner> ws-video.iss
 #ifndef Version
   #define Version "0.0.0"
 #endif

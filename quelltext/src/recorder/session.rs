@@ -180,6 +180,8 @@ pub struct RecResult {
     pub system: Option<RecFile>,
     pub cursor: Option<String>,
     pub duration: f64,
+    /// Länge ab dem frühesten Stream (Sekunden, ohne Pausen): Keine Spur kann später enden. 0 = unbekannt
+    pub length: f64,
     pub encoder: String,
     pub notes: Vec<String>,
 }
@@ -425,7 +427,7 @@ impl Recording {
             if let Some((w, h)) = target { fields.push(format!("width={w},height={h},pixel-aspect-ratio=1/1")); }
             let caps = if fields.is_empty() { String::new() } else { format!(" ! video/x-raw,{}", fields.join(",")) };
             desc += &format!(
-                "{src} ! {} ! {convert}{caps}{} ! {} ! {enc} name=scr_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{pq}\"\n",
+                "{src} ! {} ! {convert}{caps}{} ! {} ! {enc} name=scr_enc {parse}! {after_enc} ! matroskamux ! filesink async=false location=\"{pq}\"\n",
                 decouple("scr_q"), rate_caps(fps), before_enc("scr_q2"), pq = gst_quote(&path)
             );
             if follow {
@@ -461,12 +463,12 @@ impl Recording {
             };
             let caps = if pin.is_empty() { String::new() } else { format!(" ! video/x-raw,{pin}") };
             let preview = if preview_done { String::new() } else {
-                format!("{name}t. ! queue leaky=downstream max-size-buffers=1 ! videoscale ! videoconvert ! video/x-raw,format=BGRx,height=180,pixel-aspect-ratio=1/1 ! appsink name=campreview drop=true max-buffers=1 sync=false")
+                format!("{name}t. ! queue leaky=downstream max-size-buffers=1 ! videoscale ! videoconvert ! video/x-raw,format=BGRx,height=180,pixel-aspect-ratio=1/1 ! appsink name=campreview drop=true max-buffers=1 sync=false async=false")
             };
             preview_done = true;
             desc += &format!(
                 "{src} ! {}{decode} ! videoconvert{caps}{} ! tee name={name}t \
-                 {name}t. ! {} ! {enc} name={name}_enc {parse}! {after_enc} ! matroskamux ! filesink location=\"{pq}\" \
+                 {name}t. ! {} ! {enc} name={name}_enc {parse}! {after_enc} ! matroskamux ! filesink async=false location=\"{pq}\" \
                  {preview}\n",
                 decouple(&format!("{name}_q")), rate_caps(CAM_FPS), before_enc(&format!("{name}_q2")), pq = gst_quote(&path)
             );
@@ -474,7 +476,8 @@ impl Recording {
             files[idx] = Some(path);
         }
         let audio = |name: &str, device: &str, file: &str, fake_src: &str| -> String {
-            let src = if fake() {
+            // WS_REAL_AUDIO: Testbild, aber echter Ton (prüft den Weg über PulseAudio/PipeWire ohne Bildschirm)
+            let src = if fake() && std::env::var_os("WS_REAL_AUDIO").is_none() {
                 format!("{fake_src} name={name} is-live=true")
             } else if name == "sys" {
                 quellen::system(name, device, "provide-clock=false do-timestamp=true")
@@ -482,7 +485,7 @@ impl Recording {
                 quellen::mic(name, device, "provide-clock=false do-timestamp=true")
             };
             format!(
-                "{src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name={name}_level interval=60000000 post-messages=true ! queue ! opusenc bitrate=160000 ! queue ! matroskamux ! filesink location=\"{}\"\n", gst_quote(file)
+                "{src} ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2 ! level name={name}_level interval=60000000 post-messages=true ! queue ! opusenc bitrate=160000 ! queue ! matroskamux ! filesink async=false location=\"{}\"\n", gst_quote(file)
             )
         };
         if let Some(mic) = &opts.mic {
@@ -839,7 +842,15 @@ impl Recording {
     fn shutdown(&mut self, wait_eos: bool) -> bool {
         let mut clean = !wait_eos;
         if wait_eos {
-            self.pipeline.send_event(gst::event::Eos::new());
+            // Das Ende an jede Quelle einzeln melden. Eine Tonquelle, die gerade nichts liefert, hält ihre Sperre und
+            // würde den Aufruf für immer festhalten; dort geht das Ende deshalb gleich an das nächste Element.
+            for el in self.pipeline.iterate_sources().into_iter().flatten() {
+                let audio = el.name() == NAMES[MIC] || el.name() == NAMES[SYSTEM];
+                match el.static_pad("src").and_then(|p| p.peer()).filter(|_| audio) {
+                    Some(p) => { p.send_event(gst::event::Eos::new()); }
+                    None => { el.send_event(gst::event::Eos::new()); }
+                }
+            }
             if let Some(bus) = self.pipeline.bus() {
                 // Der Abschluss dauert gewöhnlich Bruchteile einer Sekunde, weil nirgends ein Rückstau entstehen kann.
                 // Kommen nach acht Sekunden immer noch Bilder aus dem Encoder, wird weiter gewartet, solange es vorangeht.
@@ -912,7 +923,7 @@ impl Recording {
         }
         let present = [screen.is_some(), camera.is_some(), mic.is_some(), system.is_some(), camera2.is_some()];
         self.diagnose(duration, clean, &present, &mut notes);
-        RecResult { dir: self.dir.clone(), screen, camera, camera2, mic, system, cursor: cursor_path, duration, encoder: self.attempt.encoder.clone(), notes }
+        RecResult { dir: self.dir.clone(), screen, camera, camera2, mic, system, cursor: cursor_path, duration, length: if min.is_finite() { (duration - min).max(0.0) } else { 0.0 }, encoder: self.attempt.encoder.clone(), notes }
     }
 
     /// Diagnose der Aufnahme: schreibt `diagnose.txt` in den Aufnahmeordner und ergänzt Hinweise, wenn etwas

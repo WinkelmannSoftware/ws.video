@@ -67,6 +67,27 @@ pub fn place_all(p: &mut Project, items: &[MediaItem], mut at: f64) {
     }
 }
 
+/// Lage einer Tonspur in der Aufnahme (Beginn, Länge). Liefert ein Ausgabegerät während der Aufnahme nichts und
+/// schüttet am Ende alles auf einmal aus, trägt der Ton den Zeitpunkt der Ankunft: Er begänne erst am Ende und
+/// reichte weit darüber hinaus. Keine Spur kann nach der Aufnahme enden, also gehört sie entsprechend nach vorn.
+fn fit_audio(off: f64, dur: f64, length: f64) -> (f64, f64) {
+    if length <= 0.0 || off + dur <= length + 1.0 { return (off, dur); }
+    let start = (length - dur).max(0.0);
+    (start, dur.min(length - start))
+}
+
+/// Tonspuren nach der Aufnahme prüfen: Ein Systemton, in dem gar nichts zu hören ist, kommt nicht auf die Zeitleiste
+/// (die Datei bleibt im Ordner), ein stummes Mikrofon wird gemeldet.
+pub fn check_sound(r: &mut RecResult, heard: &dyn Fn(&str) -> bool) {
+    if r.system.as_ref().is_some_and(|f| !heard(&f.path)) {
+        r.system = None;
+        r.notes.push("Systemton: Während der Aufnahme war nichts zu hören, deshalb gibt es dafür keine Spur. Kam doch Ton aus dem Rechner, wähle im Aufnahmefenster beim Systemton das Gerät, über das er lief.".into());
+    }
+    if r.mic.as_ref().is_some_and(|f| !heard(&f.path)) {
+        r.notes.push("Mikrofon: Die Aufnahme ist stumm. Prüfe, ob das richtige Mikrofon gewählt und nicht stummgeschaltet ist.".into());
+    }
+}
+
 /// Projekt aus einer Aufnahme: jede Quelle auf einer eigenen Spur, Kamera als Kreis unten rechts,
 /// Kamera 2 als Bild-im-Bild unten links. `cam_bg`: Hintergrund je Kamera (erste, zweite).
 pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String); 2]) -> Project {
@@ -101,12 +122,16 @@ pub fn project_from_recording(r: &RecResult, fps: u32, cam_bg: [(BgMode, String)
         id
     }
     if let Some((mut m, off)) = system {
+        let (off, len) = fit_audio(off, m.duration, r.length);
+        m.duration = len;
         m.name = "Systemton".into();
         let t = p.add_track("Systemton");
         add_media(&mut p, m.clone());
         place(&mut p, &m, off, t0, t);
     }
     if let Some((mut m, off)) = mic {
+        let (off, len) = fit_audio(off, m.duration, r.length);
+        m.duration = len;
         m.name = "Mikrofon".into();
         let t = p.add_track("Mikrofon");
         add_media(&mut p, m.clone());
@@ -1248,5 +1273,24 @@ mod tests {
             assert_eq!((s("/x/v.mkv"), s("/x/a.mka")), (10.0, 10.0));
             assert!((s("/x/musik.mp3") - 136.8).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn spaeter_systemton_rueckt_nach_vorn() {
+        // Andres Aufnahme: 126,8 s lang, der Systemton kam am Ende auf einmal
+        assert_eq!(fit_audio(126.8, 126.83, 126.8), (0.0, 126.8));
+        assert_eq!(fit_audio(0.02, 126.8, 126.83), (0.02, 126.8));
+        // Ton, der wirklich erst später einsetzt, bleibt dort
+        assert_eq!(fit_audio(60.0, 66.0, 126.8), (60.0, 66.0));
+        assert_eq!(fit_audio(126.8, 20.0, 126.8), (106.8, 20.0));
+        assert_eq!(fit_audio(5.0, 9.0, 0.0), (5.0, 9.0));
+    }
+
+    #[test]
+    fn stummer_systemton_ohne_spur() {
+        let f = |n: &str| Some(crate::recorder::session::RecFile { path: n.into(), offset: 0.0 });
+        let mut r = RecResult { mic: f("mic"), system: f("sys"), ..Default::default() };
+        check_sound(&mut r, &|p| p == "mic");
+        assert!(r.system.is_none() && r.mic.is_some() && r.notes.len() == 1);
     }
 }

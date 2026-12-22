@@ -261,6 +261,31 @@ pub fn frame_at(path: &str, at: f64, height: i32) -> Option<Frame> {
     frame
 }
 
+/// Ist in einer Tondatei überhaupt etwas zu hören? Hört beim ersten Ton auf zu lesen; nach 10 Sekunden Suche oder
+/// wenn sich die Datei nicht lesen lässt, gilt sie als hörbar.
+pub fn has_sound(path: &str) -> bool {
+    let desc = format!(
+        "uridecodebin uri=\"{}\" caps=\"audio/x-raw\" expose-all-streams=false ! audioconvert ! audioresample ! audio/x-raw,format=S16LE,channels=1,rate=8000 ! appsink name=sink sync=false",
+        path_uri(path)
+    );
+    let Some(bin) = gst::parse::launch(&desc).ok().and_then(|p| p.downcast::<gst::Bin>().ok()) else { return true };
+    let Some(sink) = bin.by_name("sink").and_then(|s| s.downcast::<gst_app::AppSink>().ok()) else { return true };
+    let t0 = std::time::Instant::now();
+    let (mut found, mut any) = (false, false);
+    if bin.set_state(gst::State::Playing).is_ok() {
+        while !found {
+            let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_seconds(5)) else { found = !sink.is_eos(); break };
+            if let Some(map) = sample.buffer().and_then(|b| b.map_readable().ok()) {
+                any = true;
+                found = map.chunks_exact(2).any(|c| (i16::from_le_bytes([c[0], c[1]]) as i32).abs() > 16);
+            }
+            if t0.elapsed().as_secs() > 10 { found = true; }
+        }
+    }
+    let _ = bin.set_state(gst::State::Null);
+    found || !any
+}
+
 /// Ist im Bild einer Datei zur Zeit `at` etwas zu sehen (nicht nur Schwarz)? None = nicht prüfbar.
 pub fn picture_at(path: &str, at: f64) -> Option<bool> {
     let f = frame_at(path, at, 90)?;
